@@ -1,0 +1,72 @@
+[package]
+name = "hype-grid"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.89"
+description = "Self-hosted spot grid engine with deterministic H signals and a local order ledger"
+license = "MIT"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["float_roundtrip"] }
+sha2 = "0.10"
+rust_decimal = { version = "1.43", default-features = false, features = ["std", "serde-str", "macros"] }
+thiserror = "2"
+
+[[bin]]
+name = "hype-grid"
+path = "src/main.rs"
+required-features = ["app"]
+
+[features]
+default = ["app"]
+ui = ["app"]
+app = ["dep:rusqlite", "dep:tokio", "dep:axum", "dep:tokio-stream", "dep:reqwest", "dep:tokio-tungstenite", "dep:futures-util", "dep:getrandom"]
+
+[dependencies.getrandom]
+version = "0.3"
+optional = true
+
+[dependencies.tokio-tungstenite]
+version = "0.28"
+default-features = false
+features = ["connect", "rustls-tls-webpki-roots"]
+optional = true
+
+[dependencies.futures-util]
+version = "0.3"
+features = ["sink"]
+optional = true
+
+[dependencies.reqwest]
+version = "0.12"
+default-features = false
+features = ["rustls-tls", "json"]
+optional = true
+
+[dependencies.rusqlite]
+version = "0.44"
+features = ["bundled"]
+optional = true
+
+[dependencies.tokio]
+version = "1"
+features = ["rt-multi-thread", "macros", "net", "sync", "time", "signal", "process", "io-util"]
+optional = true
+
+[dependencies.axum]
+version = "0.8"
+default-features = false
+features = ["tokio", "http1", "json", "query"]
+optional = true
+
+[dependencies.tokio-stream]
+version = "0.1"
+features = ["sync"]
+optional = true
+
+[profile.release]
+strip = true
+lto = "thin"
+codegen-units = 1
+overflow-checks = true

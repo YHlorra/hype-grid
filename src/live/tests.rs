@@ -1,0 +1,409 @@
+use super::*;
+use hype_grid::{
+    WARMUP,
+    authority::{Preview, Terms},
+    market::mainnet_fixture,
+    simulation::{Assumption, Simulation, synthetic},
+    venue::{Book as Quote, Fees},
+};
+use rust_decimal::dec;
+use std::fs;
+
+struct Fixture(PathBuf);
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        fs::remove_dir_all(&self.0).unwrap()
+    }
+}
+fn test_driver() -> (Fixture, Driver, Binding, Snapshot) {
+    let t = synthetic(WARMUP as u64).close_ms();
+    let binding = Binding::new(
+        Network::Mainnet,
+        "0x2222222222222222222222222222222222222222",
+        "test",
+        b"offline",
+        Terms {
+            expires_ms: t + 9 * BAR_MS,
+            cleanup_ms: 120000,
+            allow_restart: true,
+        },
+    )
+    .unwrap();
+    let auth = Preview::new(binding.clone(), t)
+        .unwrap()
+        .approve(&binding, t)
+        .unwrap();
+    let mut sim = Simulation::demo(Assumption::Normal);
+    for i in 0..=WARMUP {
+        sim.advance(synthetic(i as u64)).unwrap();
+    }
+    let ledger = sim.paper.ledger;
+    assert_eq!(ledger.active().count(), 8);
+    let snap = Snapshot {
+        account: ledger.simulated_account(),
+        open: vec![],
+        fees: Fees {
+            maker: dec!(0.0004),
+            taker: dec!(0.0007),
+            referral_discount: dec!(0),
+        },
+    };
+    let mut run = Session::new(auth, ledger, t);
+    run.history = sim.model.history().iter().cloned().collect();
+    run.checkpoint = String::from_utf8(sim.model.checkpoint().unwrap()).unwrap();
+    run.last_sync = t;
+    run.expected_cash = snap.account.total_cash;
+    run.expected_hype = snap.account.total_hype;
+    run.confirm(&snap, t).unwrap();
+    let mut random = [0; 8];
+    getrandom::fill(&mut random).unwrap();
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join(format!("target/driver-{}", u64::from_le_bytes(random)));
+    fs::create_dir(&root).unwrap();
+    let db = Store::open(&root.join("local.sqlite"), "offline").unwrap();
+    let mid = sim.model.signal().unwrap().close;
+    let d = Driver {
+        db,
+        run,
+        model: sim.model,
+        seq: 0,
+        ticks: mpsc::channel(2).1,
+        commands: mpsc::channel(2).1,
+        monitor: None,
+        archive: Default::default(),
+        book: Some(Book {
+            bid: mid - dec!(0.001),
+            ask: mid + dec!(0.001),
+            at: t,
+        }),
+        synced: true,
+        verified: Some(snap.account.clone()),
+        revision: 0,
+        wake: false,
+        external: None,
+        stopping: None,
+    };
+    (Fixture(root), d, binding, snap)
+}
+fn crash(at: i64) -> Tick {
+    Tick::Book(Quote {
+        bid: dec!(49.999),
+        ask: dec!(50.001),
+        time: at,
+    })
+}
+
+#[test]
+fn unchanged_grid_keeps_queue_priority_then_only_owned_bids_are_withdrawn() {
+    let (_dir, mut d, b, s) = test_driver();
+    let m = mainnet_fixture();
+    let at = d.run.last_sync;
+    d.run.retarget(&m, &d.model, &s, d.book.unwrap()).unwrap();
+    assert!(!d.run.reset && d.run.withdrawals.is_empty() && d.run.queue.is_empty());
+    assert!(d.run.cancellation(Access::Trading).is_none());
+    d.tick(crash(at + 1)).unwrap();
+    assert_eq!(d.run.withdrawals.len(), 4);
+    assert!(
+        d.run
+            .withdrawals
+            .iter()
+            .all(|id| d.run.ledger.order(id).unwrap().side == Side::Buy)
+    );
+    let db = d.db.latest().unwrap().unwrap();
+    let mut state: Session = serde_json::from_slice(&db.state).unwrap();
+    assert!(state.ledger.halted() && !state.ledger.released());
+    assert_eq!(state.withdrawals, d.run.withdrawals);
+    assert_ne!(state.access(&b, at + 2, true), Access::Trading);
+    d.control("pause").unwrap();
+    assert_eq!(d.run.withdrawals.len(), 8);
+    d.control("resume").unwrap();
+    assert_ne!(d.run.access(&b, at + 2, true), Access::Trading);
+    d.control("stop").unwrap();
+    d.control("resume").unwrap();
+    assert_eq!(d.run.authority.intent(), Intent::Stopped);
+}
+
+#[tokio::test]
+async fn pause_while_waiting_for_signer_invalidates_unsent_and_survives_restart() {
+    let (_dir, mut d, b, mut snap) = test_driver();
+    let m = mainnet_fixture();
+    let at = d.run.last_sync;
+    let (tx, ticks) = mpsc::channel(2);
+    d.ticks = ticks;
+    let (cmd, commands) = mpsc::channel(2);
+    d.commands = commands;
+    for o in d.run.ledger.active().cloned().collect::<Vec<_>>() {
+        d.run
+            .ledger
+            .terminal(&o.id, o.oid.unwrap(), o.filled)
+            .unwrap();
+    }
+    snap.account = d.run.ledger.simulated_account();
+    let before = d.run.ledger.clone();
+    let (id, a) = d
+        .run
+        .place(&m, &d.model, &snap, d.book.unwrap())
+        .unwrap()
+        .unwrap();
+    let p = d.run.reserve(id.clone(), a, at, at + 5000).unwrap();
+    d.verified = None;
+    d.run.preparing = Some(p.id.clone());
+    d.save("preparing").unwrap();
+    let mut interrupted: Session =
+        serde_json::from_slice(&d.db.latest().unwrap().unwrap().state).unwrap();
+    interrupted.recover_preparation().unwrap();
+    assert_eq!(interrupted.ledger.active().count(), 0);
+    assert!(interrupted.backoff.is_empty());
+    d.run.preparing = None;
+    d.save("intent").unwrap();
+    let mut uncertain: Session =
+        serde_json::from_slice(&d.db.latest().unwrap().unwrap().state).unwrap();
+    uncertain.recover_preparation().unwrap();
+    assert_eq!(uncertain.ledger.order(&p.id).unwrap().phase, Phase::Unknown);
+    assert!(uncertain.backoff.contains_key(&p.id));
+    let mut denied: Session =
+        serde_json::from_slice(&d.db.latest().unwrap().unwrap().state).unwrap();
+    denied.outcome(&p, Outcome::RejectedPause).unwrap();
+    let mut recovered: Session =
+        serde_json::from_slice(&serde_json::to_vec(&denied).unwrap()).unwrap();
+    assert_eq!(recovered.authority.intent(), Intent::Paused);
+    assert_eq!(recovered.ledger.active().count(), 0);
+    assert!(recovered.backoff.is_empty() && recovered.queue.is_empty());
+    recovered.confirm(&snap, at + 1).unwrap();
+    assert_ne!(recovered.access(&b, at + 2, true), Access::Trading);
+    let revision = d.revision;
+    assert!(d.final_check(&b, &p, at + 1, revision, Some(&snap.account)));
+    assert!(!d.final_check(&b, &p, at + 5000, revision, Some(&snap.account)));
+    cmd.send("pause".into()).await.unwrap();
+    tx.send(crash(at + 2)).await.unwrap();
+    d.during(std::future::ready(())).await.unwrap();
+    assert!(!d.final_check(&b, &p, at + 3, revision, Some(&snap.account)));
+    d.run.unsent(&p, &before, Default::default()).unwrap();
+    d.save("not_sent").unwrap();
+    let saved: Session = serde_json::from_slice(&d.db.latest().unwrap().unwrap().state).unwrap();
+    assert_eq!(saved.authority.intent(), Intent::Paused);
+    assert!(saved.ledger.halted());
+    assert_eq!(saved.ledger.order(&id).unwrap().phase, Phase::Closed);
+    assert!(saved.ledger.active().next().is_none());
+}
+
+#[test]
+fn long_outage_requires_full_checkpoint_overlap_and_rebuilds_without_dispatch() {
+    let (_dir, mut d, _, _) = test_driver();
+    let bars = (0..=WARMUP as u64 + 145).map(synthetic).collect::<Vec<_>>();
+    let end = bars.last().unwrap().close_ms();
+    assert_eq!(d.run.sync(&mut d.model, &bars[1..], end), Err(Risk::Stale));
+    let mut continuous = d.model.clone();
+    for bar in &bars[WARMUP + 1..] {
+        continuous.push(bar.clone(), bar.close_ms()).unwrap();
+    }
+    d.run.sync(&mut d.model, &bars, end).unwrap();
+    assert_eq!(d.model, continuous);
+    assert_eq!(d.run.withdrawals.len(), 8);
+    assert!(d.run.queue.is_empty());
+    assert!(!d.run.ledger.released());
+}
+#[test]
+fn manual_hold_reclaims_reserve_without_touching_asks() {
+    let (_dir, mut d, _, mut s) = test_driver();
+    s.account.manual_buys = dec!(0.5);
+    s.account.manual_cost = dec!(40);
+    s.account.free_cash -= dec!(40);
+    s.fees.taker = dec!(0.0004);
+    let gap = d.run.ledger.available(&s.account).unwrap().gap;
+    assert!(gap > dec!(39));
+    d.run.confirm(&s, d.run.last_sync + 1).unwrap();
+    assert_eq!(d.run.withdrawals.len(), 1);
+    let retired = d.run.ledger.order(&d.run.withdrawals[0]).unwrap();
+    assert_eq!(retired.side, Side::Buy);
+    assert_eq!(d.run.ledger.available(&s.account).unwrap().gap, gap);
+}
+fn evidence(d: &Driver) -> hype_grid::reconcile::Evidence {
+    use hype_grid::venue::{OpenOrder, OrderStatus};
+    let at = d.run.last_sync;
+    hype_grid::reconcile::Evidence {
+        market: mainnet_fixture(),
+        start_ms: at,
+        end_ms: at + 20_000,
+        statuses: d
+            .run
+            .ledger
+            .active()
+            .map(|o| OrderStatus {
+                order: OpenOrder {
+                    oid: o.oid.unwrap(),
+                    cloid: Some(o.id.clone()),
+                    side: o.side,
+                    price: o.price,
+                    qty: o.qty,
+                    remaining: o.remaining(),
+                    time: o.created,
+                },
+                state: OrderState::Open,
+                time: at,
+            })
+            .collect(),
+        fills: Ok(vec![]),
+    }
+}
+#[test]
+fn lost_cancel_does_not_block_another_bid_or_release_inventory() {
+    let (_dir, mut d, b, snap) = test_driver();
+    let now = d.run.last_sync;
+    let facts = evidence(&d);
+    let m = &facts.market;
+    d.tick(crash(now + 1)).unwrap();
+    let before = d.run.ledger.available(&snap.account).unwrap();
+    for i in 0..2 {
+        let order = d.run.cancellation(Access::Trading).unwrap();
+        let row = &facts
+            .statuses
+            .iter()
+            .find(|s| s.order.cloid.as_deref() == Some(&order.id))
+            .unwrap()
+            .order;
+        let action = d
+            .run
+            .cancel(
+                m,
+                "0x2222222222222222222222222222222222222222",
+                &order.id,
+                row,
+            )
+            .unwrap();
+        let p = d
+            .run
+            .reserve(order.id, action, now + 10 + i, now + 6000)
+            .unwrap();
+        d.run.outcome(&p, Outcome::Unknown).unwrap();
+    }
+    assert_eq!(d.run.backoff.len(), 2);
+    assert_ne!(d.run.access(&b, now + 20, true), Access::Trading);
+    d.run.audit(m, &facts).unwrap();
+    d.run.confirm_open_cancels(&facts, now + 6000).unwrap();
+    assert_eq!(d.run.backoff.len(), 2);
+    d.run.confirm_open_cancels(&facts, now + 6001).unwrap();
+    assert!(d.run.backoff.is_empty());
+    assert_eq!(d.run.ledger.available(&snap.account).unwrap(), before);
+    assert_eq!(d.run.withdrawals.len(), 4);
+    assert_eq!(d.run.ledger.active().filter(|o| o.pending()).count(), 0);
+}
+#[test]
+fn late_trade_updates_cost_but_not_an_expired_pair() {
+    use hype_grid::ledger::{Fill, Token};
+    let (_dir, mut d, _, _) = test_driver();
+    let now = d.run.last_sync;
+    let mut e = evidence(&d);
+    let s = e
+        .statuses
+        .iter_mut()
+        .find(|s| s.order.side == Side::Buy)
+        .unwrap();
+    s.order.remaining -= dec!(0.01);
+    let px = s.order.price;
+    e.fills = Ok(vec![Fill {
+        oid: s.order.oid,
+        tid: 811,
+        side: Side::Buy,
+        price: px,
+        qty: dec!(0.01),
+        time: now + 1,
+        fee: dec!(0.000004),
+        token: Token::HYPE,
+    }]);
+    d.run.last_rebuild = now + 2;
+    d.run.audit(&e.market, &e).unwrap();
+    assert_eq!(d.run.ledger.cash(), dec!(480) - px * dec!(0.01));
+    assert_eq!(d.run.ledger.hype(), dec!(3.009996));
+    assert!(d.run.ledger.obligations().is_empty());
+}
+#[test]
+fn manual_review_requires_flat_orders_pause_and_exact_balances() {
+    let (_dir, mut d, _, mut snap) = test_driver();
+    let totals = (dec!(481), dec!(3));
+    assert!(!d.run.accept_external(&snap, totals).unwrap());
+    d.run.authority.pause();
+    assert!(!d.run.accept_external(&snap, totals).unwrap());
+    for o in d.run.ledger.active().cloned().collect::<Vec<_>>() {
+        d.run
+            .ledger
+            .terminal(&o.id, o.oid.unwrap(), o.filled)
+            .unwrap();
+    }
+    snap.account = d.run.ledger.simulated_account();
+    assert!(!d.run.accept_external(&snap, totals).unwrap());
+    snap.account.total_cash = totals.0;
+    snap.account.free_cash = totals.0;
+    assert!(d.run.accept_external(&snap, totals).unwrap());
+    d.run.confirm(&snap, d.run.last_sync + 1).unwrap();
+    assert_eq!(d.run.ledger.cash(), dec!(480));
+    assert_eq!(d.run.authority.intent(), Intent::Paused);
+}
+#[test]
+fn durable_monitor_history_reopens_without_a_listener() {
+    let (dir, mut d, _, _) = test_driver();
+    let n = if cfg!(debug_assertions) { 175 } else { 10_000 };
+    for i in 0..n {
+        if i == n / 2 {
+            d.tick(crash(d.run.last_sync + 1)).unwrap();
+        }
+        d.save("audit").unwrap();
+    }
+    let path = dir.0.join("local.sqlite");
+    drop(d);
+    let start = Instant::now();
+    let store = Store::open(&path, "offline").unwrap();
+    let ms = start.elapsed().as_secs_f64() * 1000.;
+    let last = store.latest().unwrap().unwrap();
+    let row = |seq| {
+        serde_json::from_slice::<serde_json::Value>(&store.snapshot(seq).unwrap().unwrap()).unwrap()
+    };
+    assert_eq!(last.seq, n + 1);
+    let first = row(1);
+    assert_eq!(
+        first["archive"]["image"]["frame"]["orders"]
+            .as_array()
+            .unwrap()
+            .len(),
+        8
+    );
+    assert_eq!(first["archive"]["summary"]["halted"], false);
+    assert_eq!(row(n / 2)["archive"]["anchor"], 1);
+    assert_eq!(row(n + 1)["archive"]["anchor"], n / 2 + 1);
+    assert_eq!(row(n / 2 + 1)["archive"]["summary"]["halted"], true);
+    println!(
+        "archive records={} bytes={} reopen_ms={ms:.3}",
+        last.seq,
+        fs::metadata(path).unwrap().len()
+    );
+}
+
+#[test]
+fn committed_risk_queue_latency() {
+    let (_dir, mut d, _, _) = test_driver();
+    let seed = serde_json::to_vec(&d.run).unwrap();
+    let mut samples = Vec::new();
+    let n = if cfg!(debug_assertions) { 8 } else { 512 };
+    for i in 0..n {
+        d.run = serde_json::from_slice(&seed).unwrap();
+        d.archive = Default::default(); // Include a fresh chart image in every measured commit.
+        let msg = crash(d.run.last_sync + i + 1);
+        let start = Instant::now();
+        d.tick(msg).unwrap();
+        samples.push(start.elapsed().as_nanos());
+        assert_eq!(d.run.withdrawals.len(), 4);
+        assert_eq!(d.seq, i as u64 + 1);
+    }
+    let last = d.db.latest().unwrap().unwrap();
+    assert_eq!(last.kind, "risk");
+    let resumed: Session = serde_json::from_slice(&last.state).unwrap();
+    assert_eq!(resumed.withdrawals, d.run.withdrawals);
+    samples.sort_unstable();
+    let len = samples.len();
+    println!(
+        "driver_tick_to_durable_queue_ns n={len} p50={} p99={} max={}",
+        samples[len / 2],
+        samples[(len * 99).div_ceil(100) - 1],
+        samples[len - 1]
+    );
+}

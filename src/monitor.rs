@@ -1,0 +1,809 @@
+//! Authenticated view of committed public projections. No access to private checkpoints or execution.
+use crate::{
+    Result,
+    server::{self, Page},
+    view::{self, Frame, Summary},
+};
+use axum::{
+    Json, Router,
+    extract::{Query, State},
+    http::{StatusCode, header},
+    response::Response,
+    routing::get,
+};
+use hype_grid::{
+    authority::Intent, candle::Candle, execution::Session, ledger::Account, market::Network,
+    signal::Model, store::SnapshotReader,
+};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use std::{
+    collections::BTreeMap,
+    fs,
+    io::{self, IsTerminal, Write},
+    net::Ipv4Addr,
+    path::{Path, PathBuf},
+    sync::Arc,
+};
+use tokio::sync::{oneshot, watch};
+use tokio_stream::{StreamExt, wrappers::WatchStream};
+
+const WINDOW: usize = 160;
+#[derive(Serialize, Deserialize)]
+struct Image {
+    frame: Frame,
+    candles: Vec<Candle>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct Record {
+    summary: Summary,
+    health: Value,
+    anchor: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    image: Option<Image>,
+}
+
+#[derive(Deserialize)]
+struct Row {
+    archive: Option<Record>,
+}
+
+#[derive(Clone, Copy, Default)]
+pub struct Archive(Option<([u8; 32], u64)>);
+
+#[derive(Clone)]
+struct Reader {
+    latest: watch::Receiver<u64>,
+    db: Arc<std::sync::Mutex<SnapshotReader>>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Point {
+    seq: Option<u64>,
+    close: Option<i64>,
+}
+
+pub struct Monitor {
+    tx: watch::Sender<u64>,
+    _stop: oneshot::Sender<()>,
+    _password: PasswordFile,
+}
+
+struct PasswordFile(PathBuf);
+impl PasswordFile {
+    fn create(path: PathBuf, password: &str) -> io::Result<Self> {
+        let mut options = fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+        let mut file = options.open(&path)?;
+        let guard = Self(path);
+        file.write_all(password.as_bytes())?;
+        Ok(guard)
+    }
+}
+impl Drop for PasswordFile {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.0);
+    }
+}
+
+fn random_hex() -> Result<String> {
+    let mut bytes = [0; 16];
+    getrandom::fill(&mut bytes).map_err(|_| "monitor entropy unavailable")?;
+    Ok(format!("{:032x}", u128::from_be_bytes(bytes)))
+}
+
+fn credentials(root: &Path) -> Result<(PasswordFile, [u8; 32])> {
+    let password = random_hex()?;
+    let digest = password_digest(&password)?;
+    let path = root.join(format!("monitor-{}.key", random_hex()?));
+    Ok((PasswordFile::create(path, &password)?, digest))
+}
+
+impl Monitor {
+    pub fn committed(&self, seq: u64) {
+        self.tx.send_replace(seq);
+    }
+}
+
+impl Archive {
+    /// Add only public data to this commit. The writer aborts on any commit error.
+    pub fn encode(
+        &mut self,
+        mut status_row: Value,
+        seq: u64,
+        run: &Session,
+        model: &Model,
+        account: Option<&Account>,
+        now: i64,
+    ) -> Result<Vec<u8>> {
+        let Some(signal) = model.signal() else {
+            return Ok(serde_json::to_vec(&status_row)?);
+        };
+        let bar = model.history().back().ok_or("missing archive candle")?;
+        let candles = model
+            .history()
+            .iter()
+            .skip(model.history().len().saturating_sub(WINDOW))
+            .cloned()
+            .collect();
+        let ledger = &run.ledger;
+        let available = account.and_then(|a| ledger.available(a).ok());
+        let pending = ledger.active().filter(|o| o.pending()).count();
+        let intent = run.authority.intent();
+        let status = match intent {
+            Intent::Stopped => "已停止",
+            Intent::Paused => "已暂停",
+            _ if run.alarm.is_some() => "运行告警",
+            _ if ledger.halted() => "急跌保护",
+            _ if !run.withdrawals.is_empty() => "等待撤单确认",
+            _ if pending != 0 || available.is_none() => "等待核账",
+            _ if signal.side < 0 => "下跌保护",
+            _ if signal.side > 0 => "上涨保护",
+            _ if available.is_some_and(|v| v.gap > rust_decimal::Decimal::ZERO) => "专款不足",
+            _ => "核账通过",
+        };
+        let alarm = run.alarm.as_deref().map(|code| match code {
+            "feed_offline" => "行情断线",
+            "missing_history" | "history_conflict_or_gap" => "历史行情缺失或冲突",
+            "book_time" => "盘口时间异常",
+            "clock_unavailable" => "交易所时钟不可用",
+            "venue_unavailable" => "交易所暂不可用",
+            "account_evidence_missing" => "账户核账证据不完整",
+            "fill_conflict" => "成交记录冲突",
+            "account_not_balanced" => "账户与账本未核平",
+            "not_sent_signer_or_recheck" => "发送前检查未通过",
+            "address_limit" => "账户请求额度不足",
+            "read_only_Expired" | "read_only_expired" => "授权到期，仅查账",
+            "read_only_Revoked" | "read_only_revoked" => "授权已撤销，仅查账",
+            "outcome_unknown" => "订单结果未知",
+            "unknown_order_exhausted" => "订单查证已达重试上限",
+            "rejected_recheck_book" => "订单被拒，等待复核盘口",
+            "rejected_review" => "挂单被拒，已暂停，请核查余额和报价规则",
+            "revoked_check_resting_orders" => "授权已撤销，请核实遗留挂单",
+            _ => "执行异常，请查看本机状态",
+        });
+        let decision = if ledger.halted() {
+            "急跌禁买"
+        } else if signal.side != 0 {
+            "方向保护"
+        } else if signal.dip_release && ledger.released() {
+            "专款释放"
+        } else if signal.rebuild {
+            "收盘重建信号"
+        } else {
+            "保持网格"
+        };
+        let reason = format!(
+            "{} · {decision} · 未决 {} · 待撤 {}",
+            alarm.unwrap_or(status),
+            pending,
+            run.withdrawals.len()
+        );
+        let next =
+            if intent != Intent::Running || run.alarm.is_some() || !run.withdrawals.is_empty() {
+                "以交易所终态为准，未确认撤销的订单仍可能成交"
+            } else if available.is_none() || pending != 0 {
+                "等待订单、成交与账户余额核对"
+            } else if ledger.halted() {
+                "等待完整小时线、盘口恢复和核账通过"
+            } else {
+                "执行前仍须检查授权、盘口、方向保护与资金限制"
+            };
+        let mut summary = Summary::new(0, signal, ledger, reason);
+        summary.status = Some(status.into());
+        let network = match run.authority.binding().network() {
+            Network::Mainnet => "主网",
+            Network::Testnet => "测试网",
+        };
+        // Ledger keys are not chronological. Never emit the exchange IDs used for tie breaking.
+        let mut fills = BTreeMap::new();
+        for f in ledger.fills().filter(|f| f.time <= now) {
+            fills.insert((f.time, f.oid, f.tid), f);
+            if fills.len() > WINDOW {
+                fills.pop_first();
+            }
+        }
+        let frame = Frame {
+            summary,
+            signal: signal.clone(),
+            bar: bar.clone(),
+            status: status.into(),
+            next: next.into(),
+            market: format!("{} · {network}", signal.market),
+            funds: view::funds(ledger, signal.close, available),
+            orders: view::orders(ledger, Some((0, &run.withdrawals))),
+            fills: fills.into_values().map(view::fill).collect(),
+            crash: run.circuit.active.map(view::crash_label),
+            mode: "live".into(),
+        };
+        let health = json!({
+            "observedAt": now, "lastSync": (run.last_sync > 0).then_some(run.last_sync),
+            "verified": available.is_some(), "pending": pending, "withdrawals": run.withdrawals.len(),
+            "intent": intent, "alarm": alarm, "window": WINDOW
+        });
+        // Only observations and health change on most audits. Reuse one immutable
+        // image directly, never a chain of deltas. Restart always starts a new anchor.
+        let mut summary = frame.summary.clone();
+        summary.seq = seq;
+        summary.observed_at = Some(now);
+        let image = Image { frame, candles };
+        let mut hash = Sha256::new();
+        serde_json::to_writer(&mut hash, &image)?;
+        let digest: [u8; 32] = hash.finalize().into();
+        let anchor = self
+            .0
+            .filter(|(prev, n)| *prev == digest && *n < seq)
+            .map_or(seq, |(_, n)| n);
+        status_row["archive"] = serde_json::to_value(Record {
+            summary,
+            health,
+            anchor,
+            image: (anchor == seq).then_some(image),
+        })?;
+        let bytes = serde_json::to_vec(&status_row)?;
+        self.0 = Some((digest, anchor));
+        Ok(bytes)
+    }
+}
+
+type Api<T> = std::result::Result<T, StatusCode>;
+const UNAVAILABLE: StatusCode = StatusCode::SERVICE_UNAVAILABLE;
+
+impl Reader {
+    async fn read<T: Send + 'static>(
+        &self,
+        f: impl FnOnce(&SnapshotReader, u64) -> Api<T> + Send + 'static,
+    ) -> Api<T> {
+        let end = *self.latest.borrow();
+        let db = self.db.clone();
+        tokio::task::spawn_blocking(move || {
+            let db = db.lock().map_err(|_| UNAVAILABLE)?;
+            f(&db, end)
+        })
+        .await
+        .map_err(|_| UNAVAILABLE)?
+    }
+}
+
+fn record(db: &SnapshotReader, seq: u64) -> Api<Option<Record>> {
+    let bytes = db
+        .snapshot(seq)
+        .map_err(|_| UNAVAILABLE)?
+        .ok_or(UNAVAILABLE)?;
+    let row: Row = serde_json::from_slice(&bytes).map_err(|_| UNAVAILABLE)?;
+    if row
+        .archive
+        .as_ref()
+        .is_some_and(|r| r.summary.seq != seq || r.anchor == 0 || r.anchor > seq)
+    {
+        return Err(UNAVAILABLE);
+    }
+    Ok(row.archive)
+}
+
+fn summaries(db: &SnapshotReader, before: u64, n: usize) -> Api<Vec<Summary>> {
+    #[derive(Deserialize)]
+    struct Header {
+        summary: Summary,
+    }
+    #[derive(Deserialize)]
+    struct Index {
+        archive: Option<Header>,
+    }
+    let mut items = Vec::new();
+    for (seq, bytes) in db.history(before, n).map_err(|_| UNAVAILABLE)? {
+        let row: Index = serde_json::from_slice(&bytes).map_err(|_| UNAVAILABLE)?;
+        if let Some(r) = row.archive {
+            if r.summary.seq != seq {
+                return Err(UNAVAILABLE);
+            }
+            items.push(r.summary);
+        }
+    }
+    Ok(items)
+}
+
+fn archived(db: &SnapshotReader, end: u64, point: Point) -> Api<Value> {
+    if end == 0 {
+        return Err(UNAVAILABLE);
+    }
+    let mut seq = point.seq.unwrap_or(end);
+    if seq == 0 || seq >= i64::MAX as u64 {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    if seq > end {
+        return Err(StatusCode::NOT_FOUND);
+    }
+    if let Some(close) = point.close {
+        // Multiple audits share one close. Only search at or before the selected record.
+        let mut lo = 1;
+        while lo < seq {
+            let mid = lo + (seq - lo) / 2;
+            if record(db, mid)?.is_none_or(|row| row.summary.time < close) {
+                lo = mid + 1;
+            } else {
+                seq = mid;
+            }
+        }
+    }
+    let row = record(db, seq)?.ok_or(if point.seq.is_none() && point.close.is_none() {
+        UNAVAILABLE
+    } else {
+        StatusCode::NOT_FOUND
+    })?;
+    if point.close.is_some_and(|close| close != row.summary.time) {
+        return Err(StatusCode::NOT_FOUND);
+    }
+    let image = if row.anchor == seq {
+        row.image
+    } else {
+        record(db, row.anchor)?.and_then(|a| a.image)
+    };
+    let Image { mut frame, candles } = image.ok_or(UNAVAILABLE)?;
+    if frame.mode != "live" || frame.signal.close_ms != row.summary.time {
+        return Err(UNAVAILABLE);
+    }
+    frame.summary = row.summary;
+    for (i, order) in frame.orders.iter_mut().enumerate() {
+        order["id"] = json!(format!("#{seq}-{}", i + 1));
+    }
+    let timeline = summaries(db, seq + 1, WINDOW)?;
+    let mut data = frame.as_snapshot(candles, &frame.fills, timeline);
+    data["monitor"] = row.health;
+    Ok(data)
+}
+
+async fn snapshot(State(rx): State<Reader>, Query(point): Query<Point>) -> Api<Json<Value>> {
+    rx.read(move |db, end| archived(db, end, point))
+        .await
+        .map(Json)
+}
+
+async fn history(State(rx): State<Reader>, Query(page): Query<Page>) -> Api<Json<Vec<Summary>>> {
+    let n = page.size()?;
+    rx.read(move |db, end| summaries(db, page.before.unwrap_or(u64::MAX).min(end + 1), n))
+        .await
+        .map(Json)
+}
+
+async fn events(State(rx): State<Reader>) -> Response {
+    server::event_stream(WatchStream::new(rx.latest).filter(|seq| *seq != 0))
+}
+
+fn password_digest(password: &str) -> Result<[u8; 32]> {
+    // Reuse the HTTP client's Basic encoder. Build only, never send a request.
+    let request = reqwest::Client::builder()
+        .no_proxy()
+        .build()?
+        .get("http://127.0.0.1/")
+        .basic_auth("grid", Some(password))
+        .build()?;
+    Ok(Sha256::digest(request.headers()[header::AUTHORIZATION].as_bytes()).into())
+}
+
+pub async fn start(port: u16, path: &Path, scope: &str) -> Result<Monitor> {
+    if !io::stdin().is_terminal() || !io::stderr().is_terminal() || !io::stdout().is_terminal() {
+        return Err("--monitor requires an interactive terminal without redirection".into());
+    }
+    let root = std::env::current_exe()?
+        .parent()
+        .ok_or("executable directory unavailable")?
+        .join("live-state");
+    let (password, digest) = credentials(&root)?;
+    let listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, port)).await?;
+    let host = listener.local_addr()?.to_string();
+    let (tx, latest) = watch::channel(0);
+    let rx = Reader {
+        latest,
+        db: Arc::new(std::sync::Mutex::new(SnapshotReader::open(path, scope)?)),
+    };
+    let api = Router::new()
+        .route("/v1/snapshot", get(snapshot))
+        .route("/v1/history", get(history))
+        .route("/v1/events", get(events))
+        .with_state(rx);
+    let app = server::routes(api, host.clone(), Some(digest));
+    let (stop, shutdown) = oneshot::channel();
+    writeln!(
+        io::stderr().lock(),
+        "只读监控 http://{host}/  用户 grid  密码文件 {}",
+        password.0.display()
+    )?;
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, app)
+            .with_graceful_shutdown(async {
+                let _ = shutdown.await;
+            })
+            .await;
+    });
+    Ok(Monitor {
+        tx,
+        _stop: stop,
+        _password: password,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::{body::Body, handler::Handler, http::Request, middleware};
+    use hype_grid::{
+        WARMUP,
+        authority::{Binding, Preview, Terms},
+        ledger::{Due, Fill, Ledger, Limits, Purpose, Token},
+        market::{QuoteBounds, Side, mainnet_fixture},
+        simulation::{Assumption, Simulation, synthetic},
+    };
+    use rust_decimal::dec;
+
+    #[tokio::test]
+    async fn auth_is_same_origin_and_mandatory() {
+        let digest = password_digest("offline-test").unwrap();
+        let guard = middleware::from_fn_with_state(
+            ("127.0.0.1:1234".to_owned(), Some(digest)),
+            server::local,
+        );
+        let handler = (|| async { StatusCode::OK }).layer(guard);
+        let basic = "Basic Z3JpZDpvZmZsaW5lLXRlc3Q=";
+        for (host, origin, credential, expected) in [
+            (
+                "127.0.0.1:1234",
+                "http://127.0.0.1:1234",
+                None,
+                StatusCode::UNAUTHORIZED,
+            ),
+            (
+                "127.0.0.1:1234",
+                "http://127.0.0.1:1234",
+                Some("Basic bad"),
+                StatusCode::UNAUTHORIZED,
+            ),
+            (
+                "127.0.0.1:1234",
+                "http://127.0.0.1:9999",
+                Some(basic),
+                StatusCode::FORBIDDEN,
+            ),
+            (
+                "example.invalid",
+                "http://127.0.0.1:1234",
+                Some(basic),
+                StatusCode::FORBIDDEN,
+            ),
+            (
+                "127.0.0.1:1234",
+                "http://127.0.0.1:1234",
+                Some(basic),
+                StatusCode::OK,
+            ),
+        ] {
+            let mut req = Request::builder()
+                .header(header::HOST, host)
+                .header(header::ORIGIN, origin);
+            if let Some(value) = credential {
+                req = req.header(header::AUTHORIZATION, value);
+            }
+            let response = handler
+                .clone()
+                .call(req.body(Body::empty()).unwrap(), ())
+                .await;
+            assert_eq!(response.status(), expected);
+            if expected == StatusCode::UNAUTHORIZED {
+                assert!(response.headers().contains_key(header::WWW_AUTHENTICATE));
+            }
+            if expected == StatusCode::OK {
+                assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+            }
+        }
+    }
+
+    fn scratch() -> PathBuf {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("target")
+            .join(format!("monitor-test-{}", random_hex().unwrap()));
+        fs::create_dir(&path).unwrap();
+        path
+    }
+
+    #[tokio::test]
+    async fn passwords_are_private_unique_and_removed_on_drop() {
+        let root = scratch();
+        let (one, digest) = credentials(&root).unwrap();
+        let (two, other) = credentials(&root).unwrap();
+        let text = fs::read_to_string(&one.0).unwrap();
+        assert!(text.len() == 32 && text.bytes().all(|b| b.is_ascii_hexdigit()));
+        assert!(digest == password_digest(&text).unwrap() && digest != other);
+        assert!(!one.0.to_string_lossy().contains(&text));
+        assert!(PasswordFile::create(one.0.clone(), "refuse-overwrite").is_err());
+        assert!(fs::read_to_string(&one.0).unwrap() == text);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(
+                fs::metadata(&one.0).unwrap().permissions().mode() & 0o777,
+                0o600
+            );
+        }
+        drop(one);
+        assert!(two.0.is_file());
+        drop(two);
+        fs::remove_dir(root).unwrap();
+    }
+
+    #[tokio::test]
+    async fn projection_keeps_closed_bars_separate_from_account_updates() {
+        let root = scratch();
+        let path = root.join("history.sqlite");
+        let mut store = hype_grid::store::Store::open(&path, "test").unwrap();
+        let (tx, latest) = watch::channel(0);
+        let reader = || {
+            Arc::new(std::sync::Mutex::new(
+                SnapshotReader::open(&path, "test").unwrap(),
+            ))
+        };
+        let rx = Reader {
+            latest,
+            db: reader(),
+        };
+        let (stop, shutdown) = oneshot::channel();
+        let monitor = Monitor {
+            tx,
+            _stop: stop,
+            _password: PasswordFile::create(root.join("test.key"), "offline-test").unwrap(),
+        };
+        let m = mainnet_fixture();
+        let bars: Vec<_> = (0..=WARMUP as u64).map(synthetic).collect();
+        let t = bars.last().unwrap().close_ms();
+        let binding = Binding::new(
+            Network::Mainnet,
+            "0x2222222222222222222222222222222222222222",
+            "offline-test",
+            b"offline-config",
+            Terms {
+                expires_ms: t + 600_000,
+                cleanup_ms: 1000,
+                allow_restart: false,
+            },
+        )
+        .unwrap();
+        let auth = Preview::new(binding.clone(), t)
+            .unwrap()
+            .approve(&binding, t + 1)
+            .unwrap();
+        let mut run = Session::new(
+            auth,
+            Ledger::new("private-scope".into(), Limits::simulation(), vec![]).unwrap(),
+            t,
+        );
+        let mut model = Model::new(&m.coin);
+        let read = |seq| snapshot(State(rx.clone()), Query(Point { seq, close: None }));
+        let mut archive = Archive::default();
+        let mut seq = 0;
+        let mut publish = |run: &Session, model: &Model, account: Option<&Account>, now| {
+            if model.signal().is_none() {
+                return;
+            }
+            let bytes = archive
+                .encode(json!({}), seq + 1, run, model, account, now)
+                .unwrap();
+            seq = store
+                .commit(seq, now, "fixture", b"private-checkpoint", &bytes)
+                .unwrap();
+            monitor.committed(seq);
+        };
+        publish(&run, &model, None, t);
+        assert_eq!(
+            read(None).await.unwrap_err(),
+            StatusCode::SERVICE_UNAVAILABLE
+        );
+        run.sync(&mut model, &bars, t).unwrap();
+        let account = Account {
+            total_cash: dec!(900),
+            total_hype: dec!(2),
+            free_cash: dec!(300),
+            free_hype: dec!(1),
+            manual_buys: dec!(0),
+            manual_sells: dec!(0),
+            manual_cost: dec!(0),
+            reported: vec![],
+        };
+        publish(&run, &model, Some(&account), t + 1);
+        let id = run
+            .ledger
+            .prepare(
+                &m,
+                &account,
+                QuoteBounds {
+                    min_price: dec!(20),
+                    max_price: dec!(180),
+                    best_bid: dec!(80),
+                    best_ask: dec!(81),
+                },
+                Due {
+                    side: Side::Buy,
+                    price: dec!(70),
+                    qty: dec!(1),
+                    time: t + 2,
+                    purpose: Purpose::Grid,
+                },
+            )
+            .unwrap();
+        run.ledger.dispatch_checked(&id, &account).unwrap();
+        run.ledger.ack(&id, 87654321).unwrap();
+        let fill = Fill {
+            oid: 87654321,
+            tid: 12345678,
+            time: t + 4,
+            side: Side::Buy,
+            price: dec!(70),
+            qty: dec!(0.25),
+            fee: dec!(0),
+            token: Token::HYPE,
+        };
+        run.ledger.fill(&id, fill).unwrap();
+        run.alarm = Some("private-unknown-alarm".into());
+        run.withdrawals.push(id.clone());
+        publish(&run, &model, None, t + 5);
+        publish(&run, &model, None, t + 5);
+        let Json(data) = read(None).await.unwrap();
+        assert_eq!(data["mode"], "live");
+        assert_eq!(data["monitor"]["withdrawals"], 1);
+        assert_eq!(data["orders"][0]["status"], "待撤 · 未确认");
+        assert_eq!(data["fills"].as_array().unwrap().len(), 1);
+        assert_eq!(data["fills"][0]["time"], t + 4);
+        for key in ["freeCash", "freeHype", "reserved", "gap"] {
+            assert!(data["funds"][key].is_null());
+        }
+        for private in [
+            &id[..],
+            "private-",
+            "offline-config",
+            "87654321",
+            "12345678",
+            "nonce",
+            "account_sha256",
+        ] {
+            assert!(!data.to_string().contains(private));
+        }
+        let candles = data["candles"].as_array().unwrap();
+        assert_eq!(candles.len(), WINDOW);
+        assert!(
+            candles
+                .windows(2)
+                .all(|w| w[0]["T"].as_i64() < w[1]["T"].as_i64())
+        );
+        let Json(old) = read(Some(1)).await.unwrap();
+        assert_eq!(old["funds"]["cash"], "480");
+        assert_eq!(old["funds"]["freeCash"], "180");
+        assert_eq!(old["timeline"].as_array().unwrap().len(), 1);
+        assert_eq!(old["fills"], json!([]));
+        for _ in 0..WINDOW {
+            publish(&run, &model, None, t + 6);
+        }
+        assert_eq!(read(Some(1)).await.unwrap().0, old);
+        assert_eq!(
+            read(None).await.unwrap().0["timeline"]
+                .as_array()
+                .unwrap()
+                .len(),
+            WINDOW
+        );
+        assert_eq!(read(Some(164)).await.unwrap_err(), StatusCode::NOT_FOUND);
+        let current = read(None).await.unwrap().0;
+        assert_eq!(current["orders"][0]["id"], "#163-1");
+        assert_eq!(current["monitor"]["observedAt"], t + 6);
+        assert_eq!(current["orders"][0]["key"], data["orders"][0]["key"]);
+        let via_close = snapshot(
+            State(rx.clone()),
+            Query(Point {
+                seq: Some(163),
+                close: Some(t),
+            }),
+        )
+        .await
+        .unwrap()
+        .0;
+        assert_eq!(via_close, old);
+        assert_eq!(
+            snapshot(
+                State(rx.clone()),
+                Query(Point {
+                    seq: Some(163),
+                    close: Some(t - 1)
+                })
+            )
+            .await
+            .unwrap_err(),
+            StatusCode::NOT_FOUND
+        );
+        assert!(
+            store.snapshot(163).unwrap().unwrap().len()
+                < store.snapshot(2).unwrap().unwrap().len() / 4
+        );
+        let page = serde_json::from_value(json!({"before": 10,"limit": 2})).unwrap();
+        let Json(items) = history(State(rx.clone()), Query(page)).await.unwrap();
+        assert_eq!(items.iter().map(|i| i.seq).collect::<Vec<_>>(), [8, 9]);
+        let stream = events(State(rx.clone())).await;
+        drop(monitor);
+        assert!(shutdown.await.is_err());
+        let bytes = axum::body::to_bytes(stream.into_body(), 128).await.unwrap();
+        assert!(
+            std::str::from_utf8(&bytes)
+                .unwrap()
+                .contains("{\"seq\":163}")
+        );
+        drop(rx);
+        drop(store);
+        assert!(SnapshotReader::open(&path, "different").is_err());
+        let mut store = hype_grid::store::Store::open(&path, "test").unwrap();
+        let head = store.latest().unwrap().unwrap();
+        assert_eq!(head.seq, 163);
+        let mut fresh = Archive::default();
+        let bytes = fresh
+            .encode(json!({}), 164, &run, &model, None, t + 7)
+            .unwrap();
+        let end = store
+            .commit(head.seq, t + 7, "restart", b"private-checkpoint", &bytes)
+            .unwrap();
+        let db = SnapshotReader::open(&path, "test").unwrap();
+        assert_eq!(
+            archived(
+                &db,
+                end,
+                Point {
+                    seq: Some(1),
+                    close: None
+                }
+            )
+            .unwrap(),
+            old
+        );
+        assert_eq!(
+            archived(
+                &db,
+                end,
+                Point {
+                    seq: Some(163),
+                    close: None
+                }
+            )
+            .unwrap(),
+            current
+        );
+        assert_eq!(
+            archived(
+                &db,
+                end,
+                Point {
+                    seq: None,
+                    close: None
+                }
+            )
+            .unwrap()["seq"],
+            164
+        );
+        drop(db);
+        drop(store);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn paper_and_simulation_share_snapshot_semantics() {
+        let mut engine = Simulation::demo(Assumption::Normal);
+        for i in 0..WARMUP {
+            engine.advance(synthetic(i as u64)).unwrap();
+        }
+        let change = engine.advance(synthetic(WARMUP as u64)).unwrap().unwrap();
+        let mut frame = Frame::project(&engine, &change, 1, "fixture").unwrap();
+        let mut expected = view::snapshot(std::slice::from_ref(&frame), &[]).unwrap();
+        assert_eq!(expected["mode"], "simulation");
+        expected["mode"] = json!("paper");
+        frame.mode = "paper".into();
+        assert_eq!(view::snapshot(&[frame], &[]).unwrap(), expected);
+    }
+}

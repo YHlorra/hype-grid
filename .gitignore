@@ -1,1 +1,16 @@
 /.research-cache/
+/target/
+/runtime/
+/dist/
+/web/node_modules/
+/web/dist/
+*.sqlite*
+*.db*
+.env*
+*.key
+*.pem
+live.json
+grant.json
+*.local.json
+/live-state/
+__pycache__/

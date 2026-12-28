@@ -1,0 +1,216 @@
+"""Bounded, isolated Chromium test of the compiled app (no wallet or public network)."""
+import argparse
+import json
+import re
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+from playwright.sync_api import sync_playwright
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def monitor_controls(page, base):
+    """Exercise the live-only UI with simulation snapshots, never a live endpoint."""
+    from urllib.parse import parse_qs, urlsplit
+    page.set_default_timeout(7000)
+    errors, clicks = [], []
+    page.on('pageerror', lambda e: errors.append(str(e)))
+    page.route('**/*', lambda r: r.continue_() if r.request.url.startswith(base) else r.abort())
+
+    def fixture(route):
+        query = parse_qs(urlsplit(route.request.url).query)
+        seq = int(query['seq'][0]) if 'seq' in query else None
+        if 'close' in query:
+            close = int(query['close'][0])
+            history = page.request.get(base + f'v1/history?before={seq+1}&limit=200').json()
+            matched = next((r for r in history if r['time'] == close), None)
+            if not matched:
+                return route.fulfill(status=404)
+            clicks.append((seq, matched['seq']))
+            seq = matched['seq']
+        response = page.request.get(base + 'v1/snapshot' + (f'?seq={seq}' if seq else ''))
+        if not response.ok:
+            return route.fulfill(status=response.status)
+        snap = response.json()
+        snap.update(mode='live', timeline=snap['timeline'][-5:], monitor=dict(
+            observedAt=snap['signal']['closeMs'], verified=False, lastSync=None,
+            intent='paused', pending=0, withdrawals=0, alarm=None, window=5))
+        route.fulfill(json=snap)
+
+    page.route(base+'v1/snapshot*', fixture)
+    page.goto(base)
+    page.get_by_role('tab', name='状态历史').click()
+    page.locator('.more').click()
+    page.get_by_text(re.compile('返回当前快照列表')).wait_for()
+    def ids():
+        return [int(t[1:]) for t in page.locator('.decisions tbody td:last-child').all_text_contents()]
+    older = ids()
+    assert older == list(range(older[0], 0, -1))
+    page.locator('.jump input').fill('40')
+    page.wait_for_function('n=>Number(document.querySelector(".ledger-seq").textContent.split("#")[1])>n', arg=older[0]+5)
+    assert ids() == older and page.locator('.jump input').input_value() == '40'
+    page.locator('.jump button').click()
+    page.get_by_text(re.compile('历史快照 #40 ·')).wait_for()
+    assert ids() == [40,39,38,37,36]
+    page.locator('.jump input').fill('999999')
+    page.locator('.jump button').click()
+    page.get_by_text(re.compile('没有可回看的快照')).wait_for()
+    assert ids()[0] == 40
+    page.get_by_role('button',name='关闭',exact=True).click()
+    box = page.locator('.canvas').bounding_box()
+    page.mouse.click(box['x']+box['width']*.75, box['y']+box['height']*.45)
+    page.wait_for_function('()=>Number(document.querySelector(".ledger-seq").textContent.split("#")[1])<40')
+    assert clicks == [(40, ids()[0])] and not errors, (clicks, errors)
+    print('synthetic monitor UI: stable history page, jump, missing record, bounded close', clicks)
+
+
+def exercise(page, base, output, proc):
+    errors = []
+    page.on('pageerror', lambda e: errors.append(str(e)))
+    page.route('**/*', lambda route: route.continue_() if route.request.url.startswith(base) else route.abort())
+    page.set_default_timeout(6000)
+    req = page.request
+    assert req.post(base + 'v1/snapshot').status == 405
+    assert req.get(base + 'v1/snapshot', headers={'Origin': 'https://example.invalid'}).status == 403
+    assert req.get(base + 'v1/history?limit=201').status == 400
+    assert req.get(base + 'v1/snapshot?seq=100000000').status == 404
+    old = req.get(base + 'v1/snapshot?seq=10').json()
+    assert old['seq'] == 10 and len(old['timeline']) == 10
+    assert all(b['T'] < old['signal']['closeMs'] for b in old['candles'])
+    assert all(f['time'] <= old['signal']['closeMs'] for f in old['fills'])
+    assert [v['seq'] for v in req.get(base+'v1/history?limit=3&before=11').json()] == [8,9,10]
+    start = time.perf_counter()
+    page.goto(base)
+    page.locator('.canvas canvas').first.wait_for()
+    page.get_by_text('推送已连接').wait_for()
+    page.evaluate('document.fonts.ready')
+    settle = lambda: page.evaluate('new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(()=>r(true))))')
+    settle()
+    print('first_chart_ms', round(1000*(time.perf_counter()-start)), 'canvases', page.locator('.canvas canvas').count())
+    assert page.locator('.canvas svg').count() == 0
+    assert page.locator('.canvas canvas').count() >= 2
+    def capture(name, full=False):
+        settle()
+        assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
+        credit = page.locator('.credit a')
+        assert credit.is_visible() and credit.get_attribute('href') == 'https://www.tradingview.com/'
+        page.screenshot(path=output / (name+'.png'), full_page=full)
+    def seq():
+        return int(page.locator('.ledger-seq').inner_text().split('#')[-1])
+    capture('terminal')
+    initial = seq()
+    box=page.locator('.canvas').bounding_box()
+    x,y = box['x']+box['width']*.70,box['y']+box['height']*.45
+    old_readout=page.locator('.readout').inner_text()
+    page.mouse.move(x,y)
+    settle()
+    assert page.locator('.readout').inner_text()!=old_readout
+    page.mouse.wheel(0,-250)
+    settle()
+    capture('crosshair')
+    start=time.perf_counter()
+    page.mouse.click(x,y)
+    page.locator('.follow').wait_for()
+    page.get_by_text(re.compile('历史快照 #')).wait_for()
+    print('history_click_ms',round(1000*(time.perf_counter()-start)), 'pinned',seq())
+    pinned=seq()
+    assert pinned < initial
+    capture('history')
+    page.wait_for_function('n=>Number(document.querySelector(".banner").textContent.match(/最新 #(\\d+)/)[1])>n',arg=initial,timeout=9000)
+    assert seq()==pinned
+    page.locator('.follow').click()
+    page.wait_for_function('n=>Number(document.querySelector(".ledger-seq").textContent.split("#")[1])>n',arg=initial)
+    for css in ['plan','orders','cost','events']:
+        button=page.locator('.tools .'+css)
+        button.click()
+        assert button.get_attribute('aria-pressed')=='false'
+        button.click()
+        assert button.get_attribute('aria-pressed')=='true'
+    page.get_by_role('button',name='复位').click()
+    page.get_by_role('tab',name=re.compile('成交')).click()
+    row=page.locator('[role=tabpanel] tbody tr').first
+    row.wait_for()
+    capture('fills')
+    row.click()
+    page.locator('.market.past').wait_for()
+    assert seq() <= int(req.get(base+'v1/snapshot').json()['seq'])
+    page.get_by_role('tab',name='决策').click()
+    page.locator('.decisions tbody tr').nth(1).click()
+    page.get_by_text(re.compile('历史快照 #')).wait_for()
+    page.locator('.follow').click()
+    port = base.split(':')[-1].rstrip('/')
+    subprocess.run([sys.executable, '-B', ROOT/'examples/workbench/client.py', port], check=True, timeout=10)
+    with subprocess.Popen([sys.executable, '-B', ROOT/'examples/workbench/embed.py', port],
+                          stdout=subprocess.PIPE, encoding='utf-8') as host:
+        try:
+            origin = re.search(r'http://127\.0\.0\.1:\d+/', host.stdout.readline())[0]
+            page.route(origin, lambda route: route.continue_())
+            page.goto(origin)
+            frame = page.frame_locator('iframe')
+            frame.locator('main.embed .canvas canvas').first.wait_for()
+            frame.get_by_text('推送已连接').wait_for()
+            assert frame.locator('.canvas svg').count() == 0
+            assert host.wait(5) == 0
+        finally:
+            if host.poll() is None:
+                host.terminate()
+    page.goto(base+'embed')
+    page.locator('main.embed .canvas canvas').first.wait_for()
+    page.set_viewport_size({'width':720,'height':900})
+    capture('embed',True)
+    page.set_viewport_size({'width':390,'height':844})
+    capture('narrow',True)
+    page.locator('.open-orders tr:has(td.sell) .id-reveal').first.click()
+    page.locator('.id-detail').wait_for()
+    detail = page.locator('.id-detail').inner_text()
+    assert '订单编号 0x' in detail
+    assert 'FIFO 分配' in detail and '最低卖价' in detail and '单位成本' in detail
+    capture('allocation', True)
+    page.locator('.open-orders tr:has(td.sell) .id-reveal').first.click()
+    controls = page.context.new_page()
+    try:
+        monitor_controls(controls, base)
+    finally:
+        controls.close()
+    assert not errors, errors
+    proc.terminate()
+    proc.wait(5)
+    page.locator('[role=alert]').wait_for()
+    assert page.locator('.quote strong').is_visible()
+    capture('offline')
+    print('passed: read-only, history, SSE, zoom, crosshair, layer toggles, fill selection, embed, disconnect')
+
+
+def main():
+    parser=argparse.ArgumentParser()
+    parser.add_argument('--release',action='store_true')
+    parser.add_argument('--shots', action='store_true', help='save the inspected product states under docs/screens')
+    args=parser.parse_args()
+    exe=ROOT/'target'/('release' if args.release else 'debug')/('hype-grid.exe' if sys.platform=='win32' else 'hype-grid')
+    output=ROOT/('docs/screens' if args.shots else 'target/browser')
+    output.mkdir(parents=True,exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=ROOT/'target') as tmp, sync_playwright() as p:
+        browser=p.chromium.launch(headless=True,args=['--mute-audio','--disable-background-networking'])
+        print('Chromium',browser.version)
+        context=browser.new_context(viewport={'width':1440,'height':900},locale='zh-CN',timezone_id='UTC',service_workers='block')
+        page=context.new_page()
+        cmd=[str(exe),'demo','--port','0','--data',tmp,'--interval-ms','3000']
+        proc=subprocess.Popen(cmd,stdout=subprocess.PIPE,encoding='utf-8')
+        try:
+            line=proc.stdout.readline().strip()
+            print(line)
+            base=re.search(r'http://127\.0\.0\.1:\d+/',line)[0]
+            conflict=subprocess.run(cmd+['--once'],capture_output=True,timeout=5)
+            assert conflict.returncode and b'Locked' in conflict.stderr
+            exercise(page,base,output,proc)
+        finally:
+            if proc.poll() is None:
+                proc.terminate()
+                proc.wait(5)
+            browser.close()
+
+if __name__=='__main__':
+    main()

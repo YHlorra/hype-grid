@@ -1,0 +1,368 @@
+use super::*;
+
+impl Driver {
+    async fn cycle(&mut self, env: &Environment<'_>, clock: &Clock) -> Result<()> {
+        let b = &env.binding;
+        let terms = b.terms();
+        let now = clock.bounds_ms()?.1;
+        if Config::read(env.path)?.binding()? != *b {
+            return Err("configuration changed, no further signing; check resting orders".into());
+        }
+        let permission = self.run.access(b, now, self.fresh(now));
+        if matches!(
+            permission,
+            Access::ReadOnly(
+                Block::BindingChanged
+                    | Block::RestartDenied
+                    | Block::ClockRollback
+                    | Block::MissingLock
+            )
+        ) {
+            return Err("execution authority lost; check resting orders".into());
+        }
+        if matches!(
+            permission,
+            Access::CancelOnly(Block::Cleanup | Block::Paused | Block::Stopped)
+        ) {
+            self.run.queue_risk(true);
+        }
+        // Risk-reducing operations can still be proven independently on an
+        // unhealthy account. Do not overwrite a previous uncertain action.
+        let candidates = self.run.withdrawals.clone();
+        for id in candidates {
+            if matches!(permission, Access::ReadOnly(_)) {
+                break;
+            }
+            if !self
+                .run
+                .ledger
+                .order(&id)
+                .is_some_and(|o| o.phase == Phase::Open)
+            {
+                continue;
+            }
+            // A missing or stale order must not starve the next verified cancel.
+            if let Some(i) = self.run.withdrawals.iter().position(|v| *v == id) {
+                self.run.withdrawals.rotate_left(i + 1);
+            }
+            let status = self
+                .during(env.client.order_status(OrderId::Cloid(&id)))
+                .await?;
+            if let Ok(s) = status
+                && s.state == OrderState::Open
+                && self.run.withdrawals.contains(&id)
+            {
+                let now = clock.bounds_ms()?.1;
+                if !matches!(
+                    self.run.access(b, now, self.fresh(now)),
+                    Access::ReadOnly(_)
+                ) && now < terms.expires_ms - 1
+                {
+                    let before = self.run.ledger.clone();
+                    let action = self
+                        .run
+                        .cancel(env.market, &env.cfg.account, &id, &s.order)?;
+                    let p = self.run.reserve(id, action, now, terms.expires_ms - 1)?;
+                    return self
+                        .dispatch(env, clock, p, before, self.run.queue.clone())
+                        .await;
+                }
+            }
+        }
+        if !self.run.probe(now)? {
+            return Ok(());
+        }
+        if !self.run.backoff.is_empty() {
+            self.save("probe")?;
+        }
+        let revision = self.revision;
+        let job = audit::collect(
+            &env.client,
+            env.market,
+            clock,
+            self.run.ledger.clone(),
+            self.run.started,
+            self.run.cancel_deadlines.clone(),
+        );
+        let Some(proof) = self
+            .prepare(timeout(Duration::from_secs(10), job), revision)
+            .await?
+        else {
+            return Ok(());
+        };
+        let Ok(Ok(proof)) = proof else {
+            return self.inhibit("account_evidence_missing", true);
+        };
+        if revision != self.revision {
+            return Ok(());
+        }
+        let snap = proof.snapshot;
+        if self.run.audit(env.market, &proof.evidence).is_err() {
+            return self.inhibit("fill_conflict", true);
+        }
+        self.run
+            .confirm_open_cancels(&proof.evidence, proof.observed)?;
+        if let Some(totals) = self.external.take() {
+            self.run.accept_external(&snap, totals)?;
+            self.save("external_review")?;
+        }
+        if self.run.confirm(&snap, proof.observed).is_err() {
+            self.inhibit("account_not_balanced", true)?;
+            return self.save("unverified");
+        }
+        self.verified = Some(snap.account.clone());
+        let now = clock.bounds_ms()?.1;
+        let access = self.run.access(b, now, self.fresh(now));
+        self.run.queue_risk(matches!(access, Access::CancelOnly(_)));
+        if let Access::ReadOnly(reason) = access {
+            self.run.alarm = Some(format!("read_only_{reason:?}"));
+            return self.save("read_only");
+        }
+        if access == Access::Trading
+            && let Some(book) = self.book
+        {
+            self.run.retarget(env.market, &self.model, &snap, book)?;
+        }
+        let before = self.run.ledger.clone();
+        let queue = self.run.queue.clone();
+        let mut until = terms.expires_ms - 1;
+        let prepared = if let Some(o) = self.run.cancellation(access) {
+            let row = snap
+                .open
+                .iter()
+                .find(|r| Some(r.oid) == o.oid)
+                .ok_or(Risk::Ownership)?;
+            let action = self.run.cancel(env.market, &env.cfg.account, &o.id, row)?;
+            Some((o.id, action))
+        } else if access == Access::Trading
+            && self.run.withdrawals.is_empty()
+            && proof.capacity > 0
+            && now + 1 < until - terms.cleanup_ms
+        {
+            until = (until - terms.cleanup_ms).min((now / BAR_MS + 1) * BAR_MS - 1);
+            if until - now < 1000 {
+                None
+            } else {
+                self.run.place(
+                    env.market,
+                    &self.model,
+                    &snap,
+                    self.book.ok_or(Risk::Stale)?,
+                )?
+            }
+        } else {
+            self.run.alarm = Some(if proof.capacity == 0 {
+                "address_limit".into()
+            } else {
+                format!("{access:?}")
+            });
+            None
+        };
+        if let Some((id, action)) = prepared {
+            let p = self.run.reserve(id, action, now, until)?;
+            self.dispatch(env, clock, p, before, queue).await?;
+        } else {
+            self.save("audit")?;
+        }
+        Ok(())
+    }
+    async fn operate(&mut self, env: &Environment<'_>, mut clock: Clock) -> Result<()> {
+        let mut sampled = Instant::now();
+        let mut next = Instant::now();
+        loop {
+            if let Some(t) = self.stopping {
+                if self.run.ledger.active().next().is_none() {
+                    return Ok(());
+                }
+                if t.elapsed() >= Duration::from_secs(90) {
+                    return Err("cleanup incomplete; unresolved orders may still fill".into());
+                }
+            }
+            if !self.wake && Instant::now() < next {
+                self.during(sleep(
+                    next.saturating_duration_since(Instant::now())
+                        .min(Duration::from_millis(250)),
+                ))
+                .await?;
+                continue;
+            }
+            self.wake = false;
+            if sampled.elapsed() > Duration::from_secs(28) || clock.bounds_ms().is_err() {
+                match self.during(env.venue.clock()).await? {
+                    Ok(c) => {
+                        clock = c;
+                        sampled = Instant::now();
+                    }
+                    Err(_) => {
+                        self.inhibit("clock_unavailable", true)?;
+                        next = Instant::now() + Duration::from_secs(10);
+                        continue;
+                    }
+                }
+            }
+            if let Err(e) = self.cycle(env, &clock).await {
+                if e.downcast_ref::<hype_grid::venue::VenueError>().is_some() {
+                    self.inhibit("venue_unavailable", true)?;
+                } else {
+                    return Err(e);
+                }
+            }
+            let seconds = if !self.run.backoff.is_empty()
+                || (!self.run.withdrawals.is_empty() && self.run.alarm.is_none())
+            {
+                1
+            } else if self.run.alarm.is_some() {
+                12
+            } else {
+                8
+            };
+            next = Instant::now() + Duration::from_secs(seconds);
+        }
+    }
+}
+
+pub(crate) async fn launch(mut args: impl Iterator<Item = String>) -> Result<()> {
+    let mode = args
+        .next()
+        .ok_or("live requires preview, approve or restart")?;
+    let path = PathBuf::from(args.next().ok_or("missing local configuration")?);
+    let port = match args.next().as_deref() {
+        None => None,
+        Some("--monitor") => Some(args.next().ok_or("missing monitor port")?.parse::<u16>()?),
+        _ => return Err("unexpected live option".into()),
+    };
+    if args.next().is_some() || !matches!(mode.as_str(), "preview" | "approve" | "restart") {
+        return Err("invalid live command".into());
+    }
+    let cfg = Config::read(&path)?;
+    let binding = cfg.binding()?;
+    if mode == "preview" {
+        let ledger = cfg.opening(wall())?;
+        cfg.show(&binding, &ledger);
+        println!("Offline preview of opening configuration only. No account check or grant.");
+        return Ok(());
+    }
+    if mode == "approve" && !io::stdin().is_terminal() {
+        return Err("approval requires a terminal".into());
+    }
+    let signer = Signer::new(&cfg.python, &cfg.bridge, &cfg.agent, &cfg.account)?;
+    let root = std::env::current_exe()?
+        .parent()
+        .ok_or("executable directory unavailable")?
+        .join("live-state");
+    let _locks = Ownership::acquire(&root, &cfg)?;
+    let scope = cfg.scope();
+    let path_db = root.join(format!("{scope}.sqlite"));
+    if mode == "restart" && !path_db.is_file() {
+        return Err("no trusted prior session".into());
+    }
+    let db = Store::open(&path_db, &scope)?;
+    let venue = Venue::new(cfg.network)?;
+    let (market, clock) = tokio::try_join!(venue.market(), venue.clock())?;
+    let now = clock.bounds_ms()?.1;
+    let (seq, run) = if let Some(record) = db.latest()? {
+        let mut run: Session =
+            serde_json::from_slice(&record.state).map_err(|_| "invalid live checkpoint")?;
+        run.recover_preparation()?;
+        let old = run.authority.binding();
+        if old.network() != binding.network()
+            || old.account_sha256() != binding.account_sha256()
+            || old.config_sha256() != binding.config_sha256()
+            || run.ledger.limits() != &cfg.limits
+        {
+            return Err(
+                "immutable strategy or signer mismatch; reconcile previous ledger first".into(),
+            );
+        }
+        if mode == "approve" {
+            run.authority = cfg.approve(&binding, &clock, &run.ledger, &path)?;
+        } else if old != &binding
+            || !cfg.terms.allow_restart
+            || run.authority.intent() == Intent::Stopped
+        {
+            return Err("restart not granted".into());
+        }
+        (record.seq, run)
+    } else {
+        if mode != "approve" {
+            return Err("missing approval".into());
+        }
+        let ledger = cfg.opening(now)?;
+        let auth = cfg.approve(&binding, &clock, &ledger, &path)?;
+        (0, Session::new(auth, ledger, now))
+    };
+    let model = run.model(&market)?;
+    let monitor = match port {
+        Some(p) => Some(crate::monitor::start(p, &path_db, &scope).await?),
+        None => None,
+    };
+    let (tx, ticks) = mpsc::channel(32);
+    let (cmd, commands) = mpsc::channel(8);
+    let mut driver = Driver {
+        run,
+        model,
+        db,
+        seq,
+        ticks,
+        commands,
+        monitor,
+        archive: Default::default(),
+        book: None,
+        synced: false,
+        revision: 0,
+        verified: None,
+        external: None,
+        stopping: None,
+        wake: false,
+    };
+    driver.save("start")?;
+    let previous = driver.run.ledger.last_close();
+    let elapsed = clock.now_ms()? / BAR_MS - previous / BAR_MS;
+    if previous > 0 && elapsed > 144 {
+        let count = hype_grid::WARMUP + 1 + usize::try_from(elapsed)?;
+        if count < 5000
+            && let Ok(bars) = venue.candles(&market, count, &clock).await
+        {
+            driver.tick(Tick::Sync(bars, clock.bounds_ms()?.1))?;
+        } else {
+            driver.inhibit("history_conflict_or_gap", true)?;
+        }
+    }
+    if io::stdin().is_terminal() {
+        println!(
+            "Local controls: status | pause | resume | stop | revoke. Ctrl+C requests stop and cleanup."
+        );
+        std::thread::spawn(move || {
+            for line in io::stdin()
+                .lock()
+                .lines()
+                .map_while(std::result::Result::ok)
+            {
+                if cmd.blocking_send(line.trim().to_owned()).is_err() {
+                    break;
+                }
+            }
+        });
+    }
+    let client = venue.account(&market, &cfg.account)?;
+    let env = Environment {
+        client,
+        venue: &venue,
+        market: &market,
+        cfg: &cfg,
+        path: &path,
+        binding,
+        signer,
+    };
+    let ingest = tokio::spawn(feed::stream(cfg.network, tx));
+    let res = driver.operate(&env, clock).await;
+    ingest.abort();
+    let _ = ingest.await;
+    if res.is_err() {
+        eprintln!(
+            "Writer stopped. Verify resting orders independently. {}",
+            driver.status(wall())
+        );
+    }
+    res
+}

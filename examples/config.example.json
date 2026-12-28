@@ -1,0 +1,13 @@
+{
+  "network": "testnet",
+  "account": "0x1111111111111111111111111111111111111111",
+  "agent": "0x2222222222222222222222222222222222222222",
+  "python": "C:/HypeGridSigner/.venv/Scripts/python.exe",
+  "bridge": "C:/HypeGridSigner/bridge.py",
+  "limits": {
+    "cash": "480", "base": "1", "maximum": "16", "reserve": "120",
+    "lower": "20", "upper": "180", "fee": "0.0007", "profit": "0.01"
+  },
+  "lots": [{"source":"opening-example", "time":1, "qty":"2", "cost":"120"}],
+  "terms": {"expires_ms": 1200000, "cleanup_ms": 300000, "allow_restart": false}
+}

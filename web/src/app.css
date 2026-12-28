@@ -1,0 +1,218 @@
+:root {
+  color-scheme: dark;
+  --bg: #101419;
+  --panel: #151a21;
+  --hover: #202934;
+  --line: #29313b;
+  --text: #e2e9f1;
+  --soft: #a1aebe;
+  --buy: #37c9a3;
+  --sell: #fa7584;
+  --amber: #f6bd63;
+  --blue: #91adff;
+  --mono: Consolas, 'SFMono-Regular', 'Liberation Mono', monospace;
+  --pad: clamp(14px, 1.35vw, 22px);
+  font: 13px/1.5 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif;
+  font-variant-numeric: tabular-nums;
+  background: var(--bg);
+  color: var(--text);
+  scrollbar-color: #394553 transparent;
+  scrollbar-width: thin;
+}
+* { box-sizing: border-box }
+body, h1, h2, h3, p, dl, dd { margin: 0 }
+button, a { color: inherit; font: inherit; cursor: pointer; text-decoration: none }
+button { border: 0; background: transparent; padding: 0; min-height: 30px }
+button:hover, a:hover { color: white }
+button:focus-visible, a:focus-visible { outline: 2px solid var(--blue); outline-offset: -2px }
+button:disabled { opacity: .65; cursor: wait }
+small { color: var(--soft); font-size: 12px; font-weight: normal }
+strong, b, h1, h2 { font-weight: 600 }
+main { display: flex; flex-direction: column; height: 100dvh; min-height: 700px }
+header, footer, .market, .tools, .readout, .credit, [role=tablist], .banner, h2, dl div, .connection {
+  display: flex; align-items: center;
+}
+header, footer, .market, .tools, .readout, .credit, [role=tablist], .banner { padding-inline: var(--pad) }
+header, .market, .tools, [role=tablist], .banner { border-bottom: 1px solid var(--line) }
+header, footer, .tools, [role=tablist], .credit { flex: none; color: var(--soft); font-size: 12px }
+header { min-height: 44px; gap: 14px; background: #11161c }
+h1 { font-size: 15px; letter-spacing: .3px; color: var(--text) }
+.mode { padding-left: 14px; border-left: 1px solid var(--line); color: var(--text) }
+.live { color: var(--sell) }
+.connection { margin-left: auto; gap: 7px }
+.connection i { width: 6px; height: 6px; border-radius: 50%; background: currentColor }
+.follow, .banner button { white-space: nowrap; color: var(--amber); text-decoration: underline; text-underline-offset: 4px }
+.banner { background: #2c241b; color: var(--amber); gap: 8px; min-height: 34px; justify-content: space-between; overflow-wrap: anywhere }
+.market { flex-wrap: wrap; gap: 10px clamp(20px, 3vw, 54px); min-height: 76px; padding-block: 10px; background: var(--panel) }
+.market > div { display: grid; gap: 3px }
+.market b { font: 14px/1.35 var(--mono) }
+.market strong { font-size: 19px; line-height: 1.2 }
+.market .quote { gap: 0 }
+.quote strong { font: 600 24px/1.15 var(--mono) }
+.quote small { font-family: var(--mono) }
+.stamp { margin-left: auto; text-align: right }
+.past .stamp, .past .stamp small { color: var(--amber) }
+.workspace { flex: 1; display: grid; min-height: 0; grid-template-columns: minmax(0, 1fr) clamp(300px, 24vw, 386px); grid-template-rows: 1fr clamp(202px, 28vh, 346px); grid-template-areas: 'chart side' 'ledger side' }
+.chart, .ledger, aside { min-width: 0; min-height: 0 }
+.chart, .ledger { display: flex; flex-direction: column }
+.chart { grid-area: chart }
+.tools { gap: clamp(10px, 1.6vw, 25px); min-height: 39px }
+.tools strong { color: var(--text); padding-right: 16px; border-right: 1px solid var(--line) }
+.tools button { display: inline-flex; align-items: center; gap: 6px; min-height: 34px }
+.tools button:last-child { margin-left: auto; color: var(--blue) }
+.tools button[data-state=on] { color: var(--text) }
+.tools button[data-state=off] { text-decoration: line-through }
+.tools button[data-state=off] i { opacity: .3 }
+.tools i { width: 18px; border-top: 2px solid var(--buy) }
+.tools .plan i { border-top: 1px dashed #adbccd }
+.tools .cost i { border-top: 2px dashed var(--blue) }
+.tools .events i { width: 7px; height: 7px; background: var(--amber); border: 0 }
+.readout { color: var(--soft); font-size: 12px; min-height: 34px; flex-wrap: wrap; gap: 3px 14px; padding-block: 5px }
+.readout b, .readout span:first-child { font: 12px/1.5 var(--mono) }
+.readout b { margin-left: 4px }
+.plot { position: relative; flex: 1; min-height: 0 }
+.canvas { position: absolute; inset: 0 }
+.annotations { position: absolute; top: 4px; left: var(--pad); max-width: 75%; background: #151a21ee; color: var(--text); pointer-events: none; padding: 3px 8px; font-size: 12px }
+.credit, footer { justify-content: space-between; gap: 8px; font-size: 12px; min-height: 28px }
+.credit a { color: #93a2b5 }
+.credit a:hover { text-decoration: underline }
+.credit span { white-space: nowrap }
+aside { grid-area: side; border-left: 1px solid var(--line); overflow: auto; background: var(--panel) }
+aside section { padding: 14px var(--pad) }
+aside section + section { border-top: 1px solid var(--line) }
+h2 { font-size: 14px; justify-content: space-between; gap: 6px; margin-bottom: 8px }
+h2 span { font-size: 13px; color: var(--blue); font-weight: 500; text-align: right }
+h3 { font-size: 12px; color: var(--soft); font-weight: 400; margin-top: 12px; margin-bottom: 3px }
+.decision p { line-height: 1.65; overflow-wrap: anywhere }
+.decision .warning { margin-top: 4px }
+.equity { font: 600 24px/1.35 var(--mono); margin-bottom: 10px; overflow-wrap: anywhere }
+.equity small { margin-left: 10px }
+dl div { justify-content: space-between; gap: 8px; min-height: 26px; color: var(--soft) }
+dd { text-align: right; font-family: var(--mono); font-size: 14px; color: var(--text); overflow-wrap: anywhere }
+dd small { font-family: var(--mono) }
+dt { flex-shrink: 0 }
+.baseline { color: var(--soft); font-size: 12px; margin-top: 9px }
+.ledger { grid-area: ledger; border-top: 1px solid var(--line) }
+[role=tablist] { min-height: 42px; gap: 24px; background: var(--panel) }
+[role=tab] { font-size: 13px; position: relative; min-height: 42px }
+[role=tab] span { margin-left: 4px; font-family: var(--mono) }
+[role=tab][data-state=active] { color: var(--text); font-weight: 600 }
+[role=tab][data-state=active]::after { content: ''; position: absolute; background: var(--blue); bottom: 0; left: 0; right: 0; height: 2px }
+.ledger-seq { margin-left: auto; font-family: var(--mono) }
+[role=tabpanel] { overflow: auto; flex: 1; position: relative }
+table { border-spacing: 0; width: 100%; white-space: nowrap; font-family: var(--mono) }
+th, td { text-align: right; padding: 0 10px; border-bottom: 1px solid #1f2630; height: 33px }
+th { position: sticky; top: 0; z-index: 1; background: #12171d; color: var(--soft); font: 400 12px 'Segoe UI', 'Microsoft YaHei', sans-serif }
+tr > :first-child { padding-left: var(--pad); text-align: left }
+tr > :last-child { padding-right: var(--pad) }
+tr[aria-current=true] { background: #1b2532 }
+tbody tr:hover { background: var(--hover) }
+.clickable { cursor: pointer }
+.time { color: var(--blue) }
+.reason, .decisions th:nth-child(4) { text-align: left; padding-left: 20px }
+.reason { white-space: normal; min-width: 205px; padding-block: 6px }
+.order-id { color: var(--soft); max-width: 185px; text-overflow: ellipsis; overflow: hidden }
+.more, .end, .empty, .waiting { text-align: center; width: 100%; padding: 12px; color: var(--soft) }
+.more { color: var(--blue) }
+.jump { display: flex; align-items: center; gap: 12px; padding: 4px var(--pad); color: var(--soft) }
+.jump input { margin-left: 6px; width: 10ch; font: 13px var(--mono); background: var(--bg); border: 1px solid var(--line); padding: 4px; color: var(--text) }
+.jump button { color: var(--blue) }
+.empty { padding: 30px 12px; position: sticky; left: 0 }
+.waiting { margin: auto }
+footer { border-top: 1px solid var(--line); background: #11161c }
+.buy, .accent { color: var(--buy) }
+.sell { color: var(--sell) }
+.warning, .warning dd { color: var(--amber) }
+.embed footer { display: none }
+.embed header { min-height: 36px }
+.embed .market { min-height: 62px }
+@media (max-width: 1000px) {
+  .market .indicator { display: none }
+  .credit span { display: none }
+}
+@media (max-width: 840px) {
+  main { height: auto; min-height: 100dvh }
+  .workspace { display: flex; flex-direction: column }
+  .chart { height: clamp(390px, 58dvh, 560px) }
+  .ledger { height: 280px }
+  aside { display: grid; grid-template-columns: 1fr 1fr; overflow: visible; border-left: 0; border-top: 1px solid var(--line) }
+  aside section + section { border: none }
+  aside section:nth-child(even) { border-left: 1px solid var(--line) }
+  aside section:nth-child(n+3) { border-top: 1px solid var(--line) }
+  .market { gap: 10px 22px }
+  .credit span { display: inline }
+  .embed .chart { height: clamp(340px, 58dvh, 480px) }
+}
+@media (max-width: 620px) {
+  :root { --pad: 12px }
+  header { gap: 8px; flex-wrap: wrap; padding-block: 5px }
+  .mode { padding-left: 8px }
+  .sync, .credit span, header .mode + span { display: none }
+  h1 { font-size: 13px }
+  .market { display: grid; grid-template-columns: 1fr auto; gap: 7px; padding-block: 9px }
+  .market .instrument, .market .quote, .market .stamp { display: flex; align-items: baseline; flex-wrap: wrap; gap: 0 7px }
+  .market .instrument, .market .quote { flex-direction: column }
+  .market .instrument strong { font-size: 16px }
+  .market .quote { align-items: end }
+  .quote strong { font-size: 20px }
+  .market > div:nth-child(3), .market > div:nth-child(4) { display: flex; gap: 8px; align-items: center }
+  .market > div:nth-child(4) { justify-content: end }
+  .market b { font-size: 13px }
+  .stamp { grid-column: 1/-1; margin-left: 0; justify-content: space-between }
+  .tools { gap: 5px 9px; flex-wrap: wrap; justify-content: space-between }
+  .tools strong { display: none }
+  .tools i { width: 12px }
+  .tools button { min-height: 40px; gap: 4px }
+  .tools button:last-child { margin-left: 0 }
+  .readout { gap: 0 10px; min-height: 46px }
+  .credit { padding-block: 5px; font-size: 11px }
+  .credit a { overflow-wrap: anywhere }
+  aside { display: block }
+  aside section:nth-child(even) { border-left: 0 }
+  aside section + section { border-top: 1px solid var(--line) }
+  aside section { padding: 12px var(--pad) }
+  .ledger { order: 1 }
+  .workspace { display: grid; grid-template-columns: minmax(0, 1fr); grid-template-areas: 'decision' 'chart' 'ledger' 'funds' 'reserve' 'comparison'; grid-template-rows: auto }
+  aside { display: contents }
+  aside section { background: var(--panel); min-width: 0 }
+  aside .decision { grid-area: decision; padding-block: 8px; border-bottom: 1px solid var(--line) }
+  aside section:nth-child(2) { grid-area: funds }
+  aside section:nth-child(3) { grid-area: reserve }
+  aside section:nth-child(4) { grid-area: comparison }
+  .decision h2 { margin-bottom: 3px; font-size: 13px }
+  .decision p { font-size: 12px }
+  .decision h3, .decision h3 + p { display: inline; margin-right: 6px }
+  [role=tablist] { gap: 18px }
+  th, td { height: 38px }
+  footer { flex-wrap: wrap; padding-block: 3px }
+}
+.relative b { font-weight: 600 }
+.danger b, .danger small { color: var(--amber) }
+.tools .as-of { color: var(--soft); margin-left: auto }
+.tools .as-of + button { margin-left: 0 }
+.id-reveal { font: inherit; color: var(--blue); text-decoration: underline; text-underline-offset: 3px }
+.id-detail td { white-space: normal; text-align: left; overflow-wrap: anywhere; color: var(--soft); background: var(--panel); padding-block: 8px }
+.fifo { margin-block: 6px; line-height: 1.7 }
+.fifo strong { color: var(--text) }
+@media (max-width: 1150px) { .market .relative, .tools .as-of { display:none } }
+@media (max-width: 840px) { .market .danger {display:none} }
+@media (max-width: 840px) {
+  .market .relative { display: none }
+}
+@media (max-width: 620px) {
+  .open-orders th:last-child, .open-orders .order-id { display: none }
+  .open-orders th, .open-orders td { padding-inline: 5px; font-size: 12px }
+  .open-orders tr > :first-child { padding-left: var(--pad) }
+  .open-orders tr > :nth-child(5) { padding-right: var(--pad) }
+  .readout { display: grid; grid-template-columns: repeat(3, auto); justify-content: space-between; font-size: 11px }
+  .readout span:first-child { font-size: 11px }
+  .credit { flex-direction: column-reverse; align-items: start; gap: 2px }
+  .credit span { display: block; font-size: 12px; color: var(--soft) }
+  .readout span:first-child { grid-column: 1 }
+  .readout span { white-space: nowrap }
+}
+@media (max-width: 360px) {
+  .tools i, .ledger-seq { display: none }
+  .tools { gap: 5px }
+  .readout { gap: 0 6px }
+}

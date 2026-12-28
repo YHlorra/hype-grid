@@ -1,0 +1,118 @@
+use super::*;
+use crate::{
+    ledger::{Ledger, Limits},
+    market::mainnet_fixture,
+};
+
+#[test]
+fn exact_decimal_and_nonzero_ids() {
+    for v in [
+        json!(1.2),
+        json!("+2"),
+        json!("2e1"),
+        json!("2_0"),
+        json!("2."),
+        json!("0.00000000000000000000000000001"),
+        Value::Null,
+    ] {
+        assert_eq!(decimal(&v), Err(Data));
+    }
+    assert!(!hex_id("0x00000000000000000000000000000000", 32));
+    assert!(!hex_id("0x1", 40));
+}
+#[test]
+fn clock_rollback_drift_expiry_and_close_boundary() {
+    let c = Clock {
+        network: Network::Mainnet,
+        sampled: Instant::now(),
+        wall: 1000,
+        low: 2000,
+        high: 2100,
+    };
+    assert!(c.interval(999, Duration::ZERO).is_err());
+    assert!(c.interval(2000, Duration::ZERO).is_err());
+    assert!(c.interval(62000, Duration::from_secs(61)).is_err());
+    assert_eq!(c.interval(2000, Duration::from_secs(1)), Ok((3000, 3100)));
+    let c = Clock {
+        low: BAR_MS - 1_000,
+        high: BAR_MS + 1,
+        wall: wall_ms().unwrap(),
+        ..c
+    };
+    assert_eq!(c.now_ms(), Err(VenueError::Clock));
+}
+#[test]
+fn closed_sorted_contiguous_history_only() {
+    let m = mainnet_fixture();
+    let bar = |i: i64| json!({"s":"@107","i":"30m","t":i*BAR_MS,"T":(i+1)*BAR_MS-1,"o":"80","h":"81","l":"79","c":"80","v":"10","n":9});
+    let read = |v| closed_page(&v, &m, BAR_MS, 3 * BAR_MS);
+    assert_eq!(read(json!([bar(1), bar(1), bar(2)])).unwrap().len(), 2);
+    for v in [
+        json!([]),
+        json!([bar(1)]),
+        json!([bar(2), bar(1)]),
+        json!([bar(1), bar(3)]),
+    ] {
+        assert!(read(v).is_err());
+    }
+    let mut wrong = bar(1);
+    wrong["c"] = json!("80.01");
+    assert!(read(json!([bar(1), wrong, bar(2)])).is_err());
+    wrong["v"] = json!(10);
+    assert!(read(json!([wrong, bar(2)])).is_err());
+}
+#[test]
+fn stale_crossed_and_empty_book() {
+    let m = mainnet_fixture();
+    let mut v = json!({"time":9000,"coin":"@107","levels":[[{"px":"80","sz":"1","n":1}],[{"px":"81","sz":"1","n":1}]]});
+    assert_eq!(parse_book(&v, &m, (9000, 9200)).unwrap().bid, dec!(80));
+    assert!(parse_book(&v, &m, (14900, 15000)).is_err());
+    v["levels"][1][0]["px"] = json!("79");
+    assert!(parse_book(&v, &m, (9000, 9200)).is_err());
+    v["levels"][1] = json!([]);
+    assert!(parse_book(&v, &m, (9000, 9200)).is_err());
+}
+fn order() -> Value {
+    json!({"coin":"@107","oid":7,"tif":"Alo","timestamp":1000,"limitPx":"80","side":"B","origSz":"2","sz":"1","isTrigger":false,"reduceOnly":false,"orderType":"Limit","cloid":"0x11111111111111111111111111111111"})
+}
+#[test]
+fn order_identity_partial_and_unknown_status() {
+    let m = mainnet_fixture();
+    let mut v =
+        json!({"status":"order","order":{"order":order(),"status":"open","statusTimestamp":1100}});
+    let query = |v: &Value| account::parse_status(&m, OrderId::Oid(7), v);
+    assert_eq!(query(&v).unwrap().order.remaining, D::ONE);
+    assert!(
+        account::parse_status(&m, OrderId::Cloid("0x22222222222222222222222222222222"), &v)
+            .is_err()
+    );
+    v["order"]["status"] = json!("canceled");
+    assert_eq!(query(&v).unwrap().state, OrderState::Canceled);
+    for state in ["filled", "newRejected", "triggered"] {
+        v["order"]["status"] = json!(state);
+        assert!(query(&v).is_err());
+    }
+    assert_eq!(
+        query(&json!({"status":"unknownOid"})),
+        Err(VenueError::UnknownOrder)
+    );
+}
+#[test]
+fn manual_order_holds_and_spot_fee_rates() {
+    let m = mainnet_fixture();
+    let l = Ledger::new("test".into(), Limits::simulation(), vec![]).unwrap();
+    let mut v = json!({"balances":[{"coin":"HYPE","token":150,"total":"2.5","hold":"0.1"},{"coin":"USDC","token":0,"total":"560","hold":"80"}]});
+    let snapshot = |v: &Value| account::parse_account(&m, &l, v, &json!([order()]));
+    let (a, _) = snapshot(&v).unwrap();
+    assert_eq!(
+        (a.free_cash, a.free_hype, a.manual_buys, a.manual_cost),
+        (dec!(480), dec!(2.4), D::ONE, dec!(80))
+    );
+    v["balances"][1]["hold"] = json!("79.99");
+    assert!(snapshot(&v).is_err());
+    v["balances"][1]["hold"] = json!("80");
+    v["balances"][0]["token"] = json!(1105);
+    assert!(snapshot(&v).is_err());
+    let fees=account::parse_fees(&json!({"userSpotAddRate":"-0.00001","userSpotCrossRate":"0.0007","activeReferralDiscount":"0.04"})).unwrap();
+    assert_eq!(fees.maker, dec!(-0.00001));
+}
