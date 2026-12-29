@@ -17,7 +17,7 @@ function makeChart(host: HTMLDivElement) {
     autoSize: true,
     layout: {
       background: { type: ColorType.Solid, color: palette.bg }, textColor: palette.axis,
-      fontFamily: plot.fontFamily, fontSize: sizes.small, attributionLogo: false,
+      ...plot.typography, attributionLogo: false,
     },
     localization: { locale: 'zh-CN', timeFormatter: (t: Time) => utc(Number(t) * 1000) + ' UTC' },
     grid: { vertLines: { color: palette.gridX }, horzLines: { color: palette.gridY } },
@@ -174,19 +174,19 @@ export function Chart({ data, onPick }: { data: Snapshot; onPick: (time: number)
       for (const order of data.orders) {
         if (!isOnBook(order)) continue
         const isBuy = order.side === 'buy'
-        const px = +order.price, color = isBuy ? buy : sell
-        const distance = Math.abs(px - +data.signal.close)
+        const orderPrice = +order.price, color = isBuy ? buy : sell
+        const distance = Math.abs(orderPrice - +data.signal.close)
         const title = `${isBuy ? '买' : '卖'} ${number(order.qty)}` + (distance / +data.signal.close < plot.showDeltaBelow ? ` Δ${price(distance)}` : '')
-        levels.push(px)
-        lines.push(candles.createPriceLine({ price: px, color, lineVisible: false, title, axisLabelTextColor: palette.label }))
+        levels.push(orderPrice)
+        lines.push(candles.createPriceLine({ price: orderPrice, color, lineVisible: false, title, axisLabelTextColor: palette.label }))
         if (!bars[0] || order.created > data.signal.closeMs) continue
         const start = Math.max(closeTime(order.created), bars[0].T + 1)
         const lineSeries = chart.addSeries(LineSeries, {
           color, lineWidth: sizes.hairline, lastValueVisible: false, priceLineVisible: false, crosshairMarkerVisible: false,
           pointMarkersVisible: start === data.signal.closeMs, pointMarkersRadius: plot.pointRadius,
         })
-        const points = [{ time: time(start), value: px }]
-        if (start < data.signal.closeMs) points.push({ time: time(data.signal.closeMs), value: px })
+        const points = [{ time: time(start), value: orderPrice }]
+        if (start < data.signal.closeMs) points.push({ time: time(data.signal.closeMs), value: orderPrice })
         lineSeries.setData(points)
         cleanups.push(() => chart.removeSeries(lineSeries))
       }
@@ -220,7 +220,7 @@ export function Chart({ data, onPick }: { data: Snapshot; onPick: (time: number)
   }, [data, visible, events, bars])
 
   return <section className="chart" aria-label={`${BAR_MINUTES} 分钟 K 线与网格`}>
-    <div className="tools">
+    <div className="tools" role="group" aria-label="图层与视图">
       <strong>{`${BAR_MINUTES} 分钟`}</strong>
       {(Object.keys(layers) as Layer[]).map(key => <Toggle.Root key={key} className={key}
         pressed={visible[key]} onPressedChange={on => setVisible(v => ({ ...v, [key]: on }))}>

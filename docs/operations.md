@@ -23,7 +23,7 @@ Windows x64 压缩包解压后运行 `hype-grid.exe`。浏览器打开控制台�
 | 字段 | 含义 |
 |---|---|
 | `network` | `mainnet` 或 `testnet`，只支持对应的 HYPE/USDC 现货 |
-| `account`、`agent` | 实际主账户、专用代理的非零地址，两者必须不同。仅支持可核实 `userAbstraction=disabled` 的标准主账户 |
+| `account`、`agent` | 实际主账户、专用代理的非零地址，两者必须不同。支持 `userAbstraction=disabled` 的标准主账户和 `userAbstraction=unifiedAccount` 的统一账户。统一账户须核实永续仓位和保证金占用均为零。若返回扣除维持保证金后的 USDC 可用额，该金额不得低于现货 USDC 总余额 |
 | `python`、`bridge` | 专用解释器和受保护的签名脚本绝对路径。独立授权与凭据保存在签名端 |
 | `limits.cash`、`reserve` | 策略开账 USDC 总额与其中的深跌专款。有效的企稳信号可释放专款。震荡建网时，若没有活动买单且普通资金不够一笔，最多借用专款挂一笔扣费后仍够卖出的最小买单。下跌、急跌和实盘重启时锁回专款，排队撤买 |
 | `base`、`maximum` | 保护底仓至少 1 HYPE，持仓上限同时考虑手工单、未确认买单和潜在 HYPE 返佣 |

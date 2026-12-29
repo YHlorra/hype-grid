@@ -4,20 +4,20 @@
   font-variant-numeric: tabular-nums;
   background: var(--bg);
   color: var(--text);
-  scrollbar-color: var(--scroll) transparent;
+  scrollbar-color: var(--scroll) var(--clear);
   scrollbar-width: thin;
 }
 * { box-sizing: border-box }
 body, h1, h2, h3, p, dl, dd { margin: 0 }
 button, a { color: inherit; font: inherit; cursor: pointer; text-decoration: none }
-button { border: 0; background: transparent; padding: 0; min-height: var(--control) }
+button { border: 0; background: var(--clear); padding: 0; min-height: var(--control) }
 button:hover, a:hover { color: var(--bright) }
 button:focus-visible, a:focus-visible { outline: var(--stroke) solid var(--accent); outline-offset: var(--focusInset) }
 button:disabled { opacity: var(--disabled); cursor: wait }
 small { color: var(--soft); font-size: var(--small); font-weight: normal }
 strong, b, h1, h2 { font-weight: var(--bold) }
 main { display: flex; flex-direction: column; height: var(--viewport); min-height: var(--minHeight) }
-header, footer, .market, .tools, .readout, .credit, [role=tablist], .banner, h2, dl div, .connection {
+header, footer, .market, .tools, .readout, .credit, [role=tablist], .banner, h2, dl div, .performance {
   display: flex; align-items: center;
 }
 header, footer, .market, .tools, .readout, .credit, [role=tablist], .banner { padding-inline: var(--pad) }
@@ -25,38 +25,52 @@ header, .market, .tools, [role=tablist], .banner { border-bottom: var(--hairline
 header, footer, .tools, [role=tablist], .credit { flex: none; color: var(--soft); font-size: var(--small) }
 header { min-height: var(--header); gap: var(--gap14); background: var(--chrome) }
 h1 { font-size: var(--title); letter-spacing: var(--tracking); color: var(--text) }
-.mode { padding-left: var(--gap14); border-left: var(--hairline) solid var(--line); color: var(--text) }
-.live { color: var(--sell) }
-.connection { margin-left: auto; gap: var(--gap7) }
-.connection i { width: var(--dot); height: var(--dot); border-radius: var(--round); background: currentColor }
+.mode { padding-left: var(--gap14); border-left: var(--hairline) solid var(--line) }
+.pill {
+  display: inline-flex; align-items: center; justify-content: center; gap: var(--gap5);
+  font-size: var(--small); font-weight: var(--medium); line-height: var(--numeric);
+  min-height: var(--badge); padding: var(--gap2) var(--gap8); border-radius: var(--radiusPill);
+  background: var(--softBg);
+}
+.pill.buy { background: var(--buyBg) }
+.pill.sell { background: var(--sellBg) }
+.pill.accent { background: var(--accentBg) }
+.pill.warning { background: var(--warningBg) }
+.connection { margin-left: auto }
+.connection i, .ladder i {
+  display: inline-block; width: var(--dot); height: var(--dot); border-radius: var(--radiusPill); background: var(--current);
+}
 .follow, .banner button { white-space: nowrap; color: var(--warning); text-decoration: underline; text-underline-offset: var(--gap4) }
 .banner { background: var(--warningBg); color: var(--warning); gap: var(--gap8); min-height: var(--banner); justify-content: space-between; overflow-wrap: anywhere }
-.market { flex-wrap: wrap; gap: var(--gap10) var(--quoteGap); min-height: var(--market); padding-block: var(--gap10); background: var(--panel) }
-.market > div { display: grid; gap: var(--gap3) }
+.market { justify-content: space-between; gap: var(--gap10) var(--quoteGap); min-height: var(--market); padding-block: var(--gap10); background: var(--panel) }
+.market > div { display: grid; gap: var(--gap3); min-width: 0; overflow-wrap: anywhere }
 .market b { font: var(--value)/var(--numeric) var(--mono) }
 .market strong { font-size: var(--instrument); line-height: var(--short) }
-.market .quote { gap: 0 }
+.market .quote { gap: var(--gap2); justify-items: start }
 .quote strong { font: var(--bold) var(--quote)/var(--tight) var(--mono) }
 .quote small { font-family: var(--mono) }
-.stamp { margin-left: auto; text-align: right }
+.stamp { text-align: right }
 .past .stamp, .past .stamp small { color: var(--warning) }
 .relative b { font-weight: var(--bold) }
-.danger b, .danger small { color: var(--warning) }
 .workspace { flex: 1; display: grid; min-height: 0; grid-template-columns: minmax(0, 1fr) var(--sidebar); grid-template-rows: 1fr var(--ledger); grid-template-areas: 'chart side' 'ledger side' }
 .chart, .ledger, aside { min-width: 0; min-height: 0 }
 .chart, .ledger { display: flex; flex-direction: column }
 .chart { grid-area: chart }
-.tools { gap: var(--toolGap); min-height: var(--toolbar) }
-.tools strong { color: var(--text); padding-right: var(--gap16); border-right: var(--hairline) solid var(--line) }
-.tools button { display: inline-flex; align-items: center; gap: var(--gap6); min-height: var(--banner) }
+.tools { gap: var(--gap6); min-height: var(--toolbar); background: var(--chrome) }
+.tools strong { color: var(--text); padding-right: var(--gap12); margin-right: var(--gap6); border-right: var(--hairline) solid var(--line) }
+.tools button {
+  display: inline-flex; align-items: center; gap: var(--gap6); padding-inline: var(--gap9);
+  border-radius: var(--radiusSm); transition: var(--ease);
+}
 .tools button:last-child { margin-left: auto; color: var(--accent) }
-.tools button[data-state=on] { color: var(--text) }
-.tools button[data-state=off] { text-decoration: line-through }
+.tools button[data-state=on] { color: var(--text); background: var(--surface) }
+.tools button:hover { color: var(--bright); background: var(--hover) }
+.tools button:active { background: var(--selected) }
 .tools button[data-state=off] i { opacity: var(--muted) }
 .tools i { width: var(--sample); border-top: var(--stroke) solid var(--buy) }
 .tools .plan i { border-top: var(--hairline) dashed var(--plan) }
 .tools .cost i { border-top: var(--stroke) dashed var(--accent) }
-.tools .events i { width: var(--event); height: var(--event); background: var(--warning); border: 0 }
+.tools .events i { width: var(--event); height: var(--event); background: var(--warning); border: 0; border-radius: var(--gap2) }
 .tools .as-of { color: var(--soft); margin-left: auto }
 .tools .as-of + button { margin-left: 0 }
 .readout { color: var(--soft); font-size: var(--small); min-height: var(--banner); flex-wrap: wrap; gap: var(--gap3) var(--gap14); padding-block: var(--gap5) }
@@ -64,26 +78,46 @@ h1 { font-size: var(--title); letter-spacing: var(--tracking); color: var(--text
 .readout b { margin-left: var(--gap4) }
 .plot { position: relative; flex: 1; min-height: 0 }
 .canvas { position: absolute; inset: 0 }
-.annotations { position: absolute; top: var(--gap4); left: var(--pad); max-width: var(--annotation); background: var(--overlay); color: var(--text); pointer-events: none; padding: var(--gap3) var(--gap8); font-size: var(--small) }
+.annotations { position: absolute; top: var(--gap4); left: var(--pad); max-width: var(--annotation); background: var(--overlay); color: var(--text); pointer-events: none; padding: var(--gap3) var(--gap8); font-size: var(--small); border-radius: var(--radiusSm) }
 .credit, footer { justify-content: space-between; gap: var(--gap8); font-size: var(--small); min-height: var(--footer) }
 .credit a { color: var(--credit) }
 .credit a:hover { text-decoration: underline }
 .credit span { white-space: nowrap }
 aside { grid-area: side; border-left: var(--hairline) solid var(--line); overflow: auto; background: var(--panel) }
-aside section { padding: var(--gap14) var(--pad) }
+aside section { padding: var(--gap12) var(--pad); min-width: 0 }
 aside section + section { border-top: var(--hairline) solid var(--line) }
-h2 { font-size: var(--value); justify-content: space-between; gap: var(--gap6); margin-bottom: var(--gap8) }
-h2 span { font-size: var(--body); color: var(--accent); font-weight: var(--medium); text-align: right }
-h3 { font-size: var(--small); color: var(--soft); font-weight: var(--regular); margin-top: var(--gap12); margin-bottom: var(--gap3) }
+h2 { font-size: var(--value); justify-content: space-between; gap: var(--gap6); margin-bottom: var(--gap6) }
+h3 { margin: var(--gap10) 0 var(--gap2); font-size: var(--small); font-weight: var(--bold); letter-spacing: var(--tracking) }
 .decision p { line-height: var(--paragraph); overflow-wrap: anywhere }
-.decision .warning { margin-top: var(--gap4) }
-.equity { font: var(--bold) var(--quote)/var(--numeric) var(--mono); margin-bottom: var(--gap10); overflow-wrap: anywhere }
-.equity small { margin-left: var(--gap10) }
-dl div { justify-content: space-between; gap: var(--gap8); min-height: var(--field); color: var(--soft) }
-dd { text-align: right; font-family: var(--mono); font-size: var(--value); color: var(--text); overflow-wrap: anywhere }
-dd small { font-family: var(--mono) }
+.decision p.warning { margin-top: var(--gap3) }
+.next { margin-top: var(--gap6) }
+.next small { margin-right: var(--gap4) }
+.facts {
+  display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--gap6) var(--gap18);
+  padding: var(--gap8) var(--gap10); background: var(--chrome); border-radius: var(--radiusMd);
+  margin-top: var(--gap8); font-size: var(--small);
+}
+.facts div { justify-content: space-between; gap: var(--gap4); flex-wrap: wrap }
+.facts dd { margin-left: auto; text-align: right }
+.facts dt, .funds dl div { color: var(--soft) }
+.performance { justify-content: space-between; gap: var(--gap6); flex-wrap: wrap }
+.performance h2 { justify-content: start; margin-bottom: var(--gap2) }
+.equity { font: var(--bold) var(--quote)/var(--numeric) var(--mono); overflow-wrap: anywhere }
+.excess { display: grid; justify-items: end; gap: var(--gap6); min-width: 0; margin-left: auto }
+.excess .pill { font-family: var(--mono); overflow-wrap: anywhere }
+.funds dl div { justify-content: space-between; gap: var(--gap8); min-height: var(--field) }
+dd { font-family: var(--mono); color: var(--text); overflow-wrap: anywhere }
+.funds dd { text-align: right; font-size: var(--value) }
 dt { flex-shrink: 0 }
-.baseline { color: var(--soft); font-size: var(--small); margin-top: var(--gap9) }
+.baseline { color: var(--soft); font-size: var(--small); margin-top: var(--gap8) }
+.ladder h2 i { margin-right: var(--gap5); vertical-align: middle; color: var(--accent) }
+.ladder table { table-layout: fixed }
+.ladder th, .ladder td { height: var(--tier); padding: 0; text-align: center; border: 0 }
+.ladder th { position: static; background: var(--chrome) }
+.ladder th:nth-child(2), .ladder td:nth-child(2) { width: var(--tab); font-size: var(--small) }
+.ladder td { color: var(--soft) }
+.ladder .pill { position: relative; padding-inline: var(--gap18); font-size: var(--body) }
+.ladder .pill i { position: absolute; left: var(--gap7) }
 .ledger { grid-area: ledger; border-top: var(--hairline) solid var(--line) }
 [role=tablist] { min-height: var(--tab); gap: var(--gap24); background: var(--panel) }
 [role=tab] { font-size: var(--body); position: relative; min-height: var(--tab) }
@@ -95,8 +129,8 @@ dt { flex-shrink: 0 }
 table { border-spacing: 0; width: 100%; white-space: nowrap; font-family: var(--mono) }
 th, td { text-align: right; padding: 0 var(--gap10); border-bottom: var(--hairline) solid var(--rowLine); height: var(--row) }
 th { position: sticky; top: 0; z-index: 1; background: var(--tableHead); color: var(--soft); font: var(--regular) var(--small) var(--heading) }
-tr > :first-child { padding-left: var(--pad); text-align: left }
-tr > :last-child { padding-right: var(--pad) }
+.ledger tr > :first-child { padding-left: var(--pad); text-align: left }
+.ledger tr > :last-child { padding-right: var(--pad) }
 tr[aria-current=true] { background: var(--selected) }
 tbody tr:hover { background: var(--hover) }
 .clickable { cursor: pointer }
@@ -104,6 +138,7 @@ tbody tr:hover { background: var(--hover) }
 .reason, .decisions th:nth-child(4) { text-align: left; padding-left: var(--gap20) }
 .reason { white-space: normal; min-width: var(--reason); padding-block: var(--gap6) }
 .order-id { color: var(--soft); max-width: var(--orderId); text-overflow: ellipsis; overflow: hidden }
+.open-orders .pill { font-family: var(--sans) }
 .more, .end, .empty, .waiting { text-align: center; width: 100%; padding: var(--gap12); color: var(--soft) }
 .more { color: var(--accent) }
 .jump { display: flex; align-items: center; gap: var(--gap12); padding: var(--gap4) var(--pad); color: var(--soft) }
@@ -111,56 +146,68 @@ tbody tr:hover { background: var(--hover) }
 .jump button { color: var(--accent) }
 .empty { padding: var(--gap30) var(--gap12); position: sticky; left: 0 }
 .waiting { margin: auto }
-.id-reveal { font: inherit; color: var(--accent); text-decoration: underline; text-underline-offset: var(--gap3) }
+.id-reveal { font: inherit; color: var(--accent) }
+.id-reveal:hover { text-decoration: underline; text-underline-offset: var(--gap3) }
 .id-detail td { white-space: normal; text-align: left; overflow-wrap: anywhere; color: var(--soft); background: var(--panel); padding-block: var(--gap8) }
 .fifo { margin-block: var(--gap6); line-height: var(--detail) }
 .fifo strong { color: var(--text) }
 footer { border-top: var(--hairline) solid var(--line); background: var(--chrome) }
-.buy, .accent { color: var(--buy) }
+.buy { color: var(--buy) }
+.accent { color: var(--accent) }
 .sell { color: var(--sell) }
-.warning, .warning dd { color: var(--warning) }
+.warning, .warning dd, .warning dt { color: var(--warning) }
 .embed footer { display: none }
 .embed header { min-height: var(--embedHeader) }
-.embed .market { min-height: var(--embedMarket) }
+.embed header h1 { display: none }
+.embed .mode { padding-left: 0; border-left: 0 }
+.embed .market { min-height: var(--embedMarket); padding-block: var(--gap6) }
+@media (prefers-reduced-motion: reduce) {
+  .tools button { transition: none }
+}
 @media (--wide) {
-  .market .relative, .tools .as-of { display: none }
+  .tools .as-of { display: none }
+  .tools .as-of + button { margin-left: auto }
+  .market { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: var(--gap10) var(--gap12) }
+  .market > div { gap: var(--gap2) }
+  .market b { font-size: var(--body) }
+  .market .center { text-align: right }
+  .open-orders th, .open-orders td { padding-inline: var(--gap6) }
+  .open-orders .order-id { max-width: var(--shortId) }
 }
 @media (--compact) {
-  .market .indicator, .credit span { display: none }
+  .credit span { display: none }
+  .tools button { padding-inline: var(--gap6) }
+  .open-orders .order-source, .open-orders .order-id { display: none }
 }
 @media (--stacked) {
   main { height: auto; min-height: var(--viewport) }
   .workspace { display: flex; flex-direction: column }
   .chart { height: var(--chart) }
   .ledger { height: var(--stackedLedger) }
-  aside { display: grid; grid-template-columns: 1fr 1fr; overflow: visible; border-left: 0; border-top: var(--hairline) solid var(--line) }
-  aside section + section { border: none }
-  aside section:nth-child(even) { border-left: var(--hairline) solid var(--line) }
-  aside section:nth-child(n+3) { border-top: var(--hairline) solid var(--line) }
-  .market { gap: var(--gap10) var(--gap22) }
-  .market .danger { display: none }
+  aside {
+    display: grid; grid-template-columns: repeat(2, minmax(0, 1fr));
+    overflow: visible; border-left: 0; border-top: var(--hairline) solid var(--line);
+  }
+  .funds { grid-column: 2; grid-row: 1 / 3; border-left: var(--hairline) solid var(--line); border-top: 0 }
   .credit span { display: inline }
   .embed .chart { height: var(--embedChart) }
+  .open-orders .order-source, .open-orders .order-id { display: table-cell }
 }
 @media (--mobile) {
   header { gap: var(--gap8); flex-wrap: wrap; padding-block: var(--gap5) }
   .mode { padding-left: var(--gap8) }
-  .sync, header .mode + span { display: none }
+  main:not(.embed) .sync { display: none }
   h1 { font-size: var(--body) }
-  .market { display: grid; grid-template-columns: 1fr auto; gap: var(--gap7); padding-block: var(--gap9) }
-  .market .instrument, .market .quote, .market .stamp { display: flex; align-items: baseline; flex-wrap: wrap; gap: 0 var(--gap7) }
-  .market .instrument, .market .quote { flex-direction: column }
+  .market { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--gap7); padding-block: var(--gap9) }
+  .market > div { gap: 0 }
+  .market > div:nth-child(even) { text-align: right; justify-items: end }
   .market .instrument strong { font-size: var(--mobileInstrument) }
-  .market .quote { align-items: end }
   .quote strong { font-size: var(--mobileQuote) }
-  .market > div:nth-child(3), .market > div:nth-child(4) { display: flex; gap: var(--gap8); align-items: center }
-  .market > div:nth-child(4) { justify-content: end }
-  .market b { font-size: var(--body) }
-  .stamp { grid-column: 1/-1; margin-left: 0; justify-content: space-between }
-  .tools { gap: var(--gap5) var(--gap9); flex-wrap: wrap; justify-content: space-between }
+  .stamp b { font-size: var(--small) }
+  .tools { gap: var(--gap4); flex-wrap: wrap; justify-content: space-between; padding-block: var(--gap4) }
   .tools strong { display: none }
   .tools i { width: var(--sampleSmall) }
-  .tools button { min-height: var(--mobileControl); gap: var(--gap4) }
+  .tools button { min-height: var(--mobileControl); gap: var(--gap4); padding-inline: var(--gap5) }
   .tools button:last-child { margin-left: 0 }
   .readout { display: grid; grid-template-columns: repeat(3, auto); justify-content: space-between; font-size: var(--micro); gap: 0 var(--gap10); min-height: var(--mobileReadout) }
   .readout span:first-child { font-size: var(--micro); grid-column: 1 }
@@ -168,29 +215,26 @@ footer { border-top: var(--hairline) solid var(--line); background: var(--chrome
   .credit { padding-block: var(--gap5); font-size: var(--micro); flex-direction: column-reverse; align-items: start; gap: var(--gap2) }
   .credit a { overflow-wrap: anywhere }
   .credit span { display: block; font-size: var(--small); color: var(--soft) }
-  .workspace { display: grid; grid-template-columns: minmax(0, 1fr); grid-template-areas: 'decision' 'chart' 'ledger' 'funds' 'reserve' 'comparison'; grid-template-rows: auto }
+  .workspace { display: grid; grid-template-columns: minmax(0, 1fr); grid-template-areas: 'decision' 'chart' 'ledger' 'funds' 'ladder'; grid-template-rows: auto }
   aside { display: contents }
-  aside section { background: var(--panel); min-width: 0; padding: var(--gap12) var(--pad) }
-  aside section:nth-child(even) { border-left: 0 }
-  aside section + section { border-top: var(--hairline) solid var(--line) }
+  aside section { background: var(--panel) }
   aside .decision { grid-area: decision; padding-block: var(--gap8); border-bottom: var(--hairline) solid var(--line) }
-  aside section:nth-child(2) { grid-area: funds }
-  aside section:nth-child(3) { grid-area: reserve }
-  aside section:nth-child(4) { grid-area: comparison }
+  aside .funds { grid-area: funds; border-left: 0 }
+  aside .ladder { grid-area: ladder }
   .decision h2 { margin-bottom: var(--gap3); font-size: var(--body) }
   .decision p { font-size: var(--small) }
-  .decision h3, .decision h3 + p { display: inline; margin-right: var(--gap6) }
-  .ledger { order: 1 }
+  .next { margin-top: var(--gap3) }
   [role=tablist] { gap: var(--gap18) }
-  th, td { height: var(--mobileRow) }
-  .open-orders th:last-child, .open-orders .order-id { display: none }
+  .ledger th, .ledger td { height: var(--mobileRow) }
+  .open-orders .order-notional, .open-orders .order-distance, .open-orders .order-source, .open-orders .order-id { display: none }
+  .open-orders tr > :nth-last-child(2) { padding-right: var(--pad) }
   .open-orders th, .open-orders td { padding-inline: var(--gap5); font-size: var(--small) }
-  .open-orders tr > :first-child { padding-left: var(--pad) }
-  .open-orders tr > :nth-child(5) { padding-right: var(--pad) }
+  .open-orders .id-reveal { white-space: normal }
   footer { flex-wrap: wrap; padding-block: var(--gap3) }
 }
 @media (--tiny) {
   .tools i, .ledger-seq { display: none }
   .tools { gap: var(--gap5) }
   .readout { gap: 0 var(--gap6) }
+  .open-orders .pill { padding-inline: var(--gap4) }
 }

@@ -118,3 +118,135 @@ fn manual_order_holds_and_spot_fee_rates() {
     let fees=account::parse_fees(&json!({"userSpotAddRate":"-0.00001","userSpotCrossRate":"0.0007","activeReferralDiscount":"0.04"})).unwrap();
     assert_eq!(fees.maker, dec!(-0.00001));
 }
+
+fn unified_spot_only() -> Value {
+    json!({
+        "assetPositions": [],
+        "marginSummary": {"totalNtlPos": "0", "totalMarginUsed": "0"},
+        "crossMarginSummary": {"totalNtlPos": "0", "totalMarginUsed": "0"},
+        "crossMaintenanceMarginUsed": "0"
+    })
+}
+
+#[test]
+fn unified_spot_only_accepts_full_usdc_and_optional_availability() {
+    for balances in [
+        json!({"tokenToAvailableAfterMaintenance": [[0, "48.08"]]}),
+        json!({"tokenToAvailableAfterMaintenance": [[0, "48.09"], [150, "1"]]}),
+        json!({"tokenToAvailableAfterMaintenance": [[150, "1"]]}),
+        json!({"tokenToAvailableAfterMaintenance": []}),
+        json!({"tokenToAvailableAfterMaintenance": null}),
+        json!({}),
+    ] {
+        assert_eq!(
+            account::verify_unified_spot_only(&unified_spot_only(), &balances, dec!(48.08)),
+            Ok(())
+        );
+    }
+}
+
+#[test]
+fn unified_spot_only_rejects_positions_or_missing_position_evidence() {
+    for positions in [json!([{}]), json!({}), json!(null), json!("[]")] {
+        let mut clearinghouse = unified_spot_only();
+        clearinghouse["assetPositions"] = positions;
+        assert_eq!(
+            account::verify_unified_spot_only(&clearinghouse, &json!({}), dec!(48.08)),
+            Err(VenueError::Account)
+        );
+    }
+    let mut clearinghouse = unified_spot_only();
+    clearinghouse
+        .as_object_mut()
+        .unwrap()
+        .remove("assetPositions");
+    assert_eq!(
+        account::verify_unified_spot_only(&clearinghouse, &json!({}), dec!(48.08)),
+        Err(VenueError::Account)
+    );
+}
+
+#[test]
+fn unified_spot_only_rejects_nonzero_or_malformed_margin_evidence() {
+    for path in [
+        "/marginSummary/totalNtlPos",
+        "/marginSummary/totalMarginUsed",
+        "/crossMarginSummary/totalNtlPos",
+        "/crossMarginSummary/totalMarginUsed",
+        "/crossMaintenanceMarginUsed",
+    ] {
+        for value in [
+            json!("0.000000000001"),
+            json!("-1"),
+            json!(0),
+            json!("0e0"),
+            json!(null),
+        ] {
+            let mut clearinghouse = unified_spot_only();
+            *clearinghouse.pointer_mut(path).unwrap() = value;
+            assert_eq!(
+                account::verify_unified_spot_only(&clearinghouse, &json!({}), dec!(48.08)),
+                Err(VenueError::Account),
+                "{path}"
+            );
+        }
+    }
+    for missing in [
+        "marginSummary",
+        "crossMarginSummary",
+        "crossMaintenanceMarginUsed",
+    ] {
+        let mut clearinghouse = unified_spot_only();
+        clearinghouse.as_object_mut().unwrap().remove(missing);
+        assert_eq!(
+            account::verify_unified_spot_only(&clearinghouse, &json!({}), dec!(48.08)),
+            Err(VenueError::Account)
+        );
+    }
+}
+
+#[test]
+fn unified_spot_only_rejects_usdc_haircut() {
+    assert_eq!(
+        account::verify_unified_spot_only(
+            &unified_spot_only(),
+            &json!({"tokenToAvailableAfterMaintenance": [[0, "48.07"]]}),
+            dec!(48.08)
+        ),
+        Err(VenueError::Account)
+    );
+}
+
+#[test]
+fn unified_spot_only_rejects_malformed_availability_and_duplicate_usdc() {
+    for balances in [json!(null), json!([])] {
+        assert_eq!(
+            account::verify_unified_spot_only(&unified_spot_only(), &balances, dec!(48.08)),
+            Err(VenueError::Account)
+        );
+    }
+    for available in [
+        json!({}),
+        json!("48.08"),
+        json!([null]),
+        json!([[]]),
+        json!([[0]]),
+        json!([[0, "48.08", "extra"]]),
+        json!([[0, 48.08]]),
+        json!([[0, "48.08"], [0, "48.08"]]),
+        json!([["0", "48.08"]]),
+        json!([[-1, "48.08"]]),
+        json!([[0.5, "48.08"]]),
+        json!([[150, "invalid"]]),
+        json!([[150, 1]]),
+    ] {
+        assert_eq!(
+            account::verify_unified_spot_only(
+                &unified_spot_only(),
+                &json!({"tokenToAvailableAfterMaintenance": available}),
+                dec!(48.08)
+            ),
+            Err(VenueError::Account)
+        );
+    }
+}

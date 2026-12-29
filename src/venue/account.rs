@@ -82,9 +82,12 @@ impl AccountClient<'_> {
         Ok(cap.saturating_sub(used))
     }
     pub async fn snapshot(&self, ledger: &Ledger) -> Result<Snapshot> {
-        if self.query("userAbstraction").await? != "disabled" {
-            return Err(VenueError::Account);
-        }
+        let abstraction = self.query("userAbstraction").await?;
+        let clearinghouse = match abstraction.as_str() {
+            Some("disabled") => None,
+            Some("unifiedAccount") => Some(self.query("clearinghouseState").await?),
+            _ => return Err(VenueError::Account),
+        };
         let (rates, orders, balances) = tokio::try_join!(
             self.query("userFees"),
             self.query("frontendOpenOrders"),
@@ -92,6 +95,9 @@ impl AccountClient<'_> {
         )?;
         let fees = parse_fees(&rates)?;
         let (account, open) = parse_account(self.market, ledger, &balances, &orders)?;
+        if let Some(clearinghouse) = clearinghouse {
+            verify_unified_spot_only(&clearinghouse, &balances, account.total_cash)?;
+        }
         Ok(Snapshot {
             account,
             fees,
@@ -110,6 +116,53 @@ impl AccountClient<'_> {
             .await?;
         parse_status(self.market, key, &v)
     }
+}
+
+pub(super) fn verify_unified_spot_only(
+    clearinghouse: &Value,
+    balances: &Value,
+    total_cash: D,
+) -> Result<()> {
+    if !clearinghouse["assetPositions"]
+        .as_array()
+        .is_some_and(Vec::is_empty)
+    {
+        return Err(VenueError::Account);
+    }
+    for value in [
+        &clearinghouse["marginSummary"]["totalNtlPos"],
+        &clearinghouse["marginSummary"]["totalMarginUsed"],
+        &clearinghouse["crossMarginSummary"]["totalNtlPos"],
+        &clearinghouse["crossMarginSummary"]["totalMarginUsed"],
+        &clearinghouse["crossMaintenanceMarginUsed"],
+    ] {
+        if decimal(value).map_err(|_| VenueError::Account)? != D::ZERO {
+            return Err(VenueError::Account);
+        }
+    }
+    if let Some(available) = balances
+        .as_object()
+        .ok_or(VenueError::Account)?
+        .get("tokenToAvailableAfterMaintenance")
+        .filter(|value| !value.is_null())
+    {
+        let mut seen_usdc = false;
+        for entry in available.as_array().ok_or(VenueError::Account)? {
+            let pair = entry.as_array().ok_or(VenueError::Account)?;
+            if pair.len() != 2 {
+                return Err(VenueError::Account);
+            }
+            let token = pair[0].as_u64().ok_or(VenueError::Account)?;
+            let amount = decimal(&pair[1]).map_err(|_| VenueError::Account)?;
+            if token == 0 {
+                if seen_usdc || amount < total_cash {
+                    return Err(VenueError::Account);
+                }
+                seen_usdc = true;
+            }
+        }
+    }
+    Ok(())
 }
 
 pub(super) fn parse_fees(v: &Value) -> Result<Fees> {
