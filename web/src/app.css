@@ -36,6 +36,9 @@ h1 { font-size: var(--title); letter-spacing: var(--tracking); color: var(--text
 .pill.sell { background: var(--sellBg) }
 .pill.accent { background: var(--accentBg) }
 .pill.warning { background: var(--warningBg) }
+.open-orders .pill, .ladder .pill {
+  min-height: var(--badgeSm); padding: 0 var(--gap6); border-radius: var(--radiusSm);
+}
 .connection { margin-left: auto }
 .connection i, .ladder i {
   display: inline-block; width: var(--dot); height: var(--dot); border-radius: var(--radiusPill); background: var(--current);
@@ -83,41 +86,45 @@ h1 { font-size: var(--title); letter-spacing: var(--tracking); color: var(--text
 .credit a { color: var(--credit) }
 .credit a:hover { text-decoration: underline }
 .credit span { white-space: nowrap }
-aside { grid-area: side; border-left: var(--hairline) solid var(--line); overflow: auto; background: var(--panel) }
-aside section { padding: var(--gap12) var(--pad); min-width: 0 }
+aside {
+  grid-area: side; display: flex; flex-direction: column; overflow: auto;
+  border-left: var(--hairline) solid var(--line); background: var(--panel);
+}
+aside section { padding: var(--gap10) var(--gap12); min-width: 0 }
 aside section + section { border-top: var(--hairline) solid var(--line) }
-h2 { font-size: var(--value); justify-content: space-between; gap: var(--gap6); margin-bottom: var(--gap6) }
-h3 { margin: var(--gap10) 0 var(--gap2); font-size: var(--small); font-weight: var(--bold); letter-spacing: var(--tracking) }
-.decision p { line-height: var(--paragraph); overflow-wrap: anywhere }
+h2 { font-size: var(--value); justify-content: space-between; gap: var(--gap6); margin-bottom: var(--gap4) }
+h3 { margin: var(--gap6) 0 var(--gap2); font-size: var(--small); font-weight: var(--bold); letter-spacing: var(--tracking) }
+.decision p { line-height: var(--numeric); overflow-wrap: anywhere }
 .decision p.warning { margin-top: var(--gap3) }
-.next { margin-top: var(--gap6) }
+.next { margin-top: var(--gap4) }
 .next small { margin-right: var(--gap4) }
 .facts {
-  display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--gap6) var(--gap18);
-  padding: var(--gap8) var(--gap10); background: var(--chrome); border-radius: var(--radiusMd);
-  margin-top: var(--gap8); font-size: var(--small);
+  display: grid; grid-template-columns: auto minmax(0, 1fr); gap: var(--gap3) var(--gap10);
+  padding: var(--gap5) var(--gap6); background: var(--chrome); border-radius: var(--radiusMd);
+  margin-top: var(--gap6); font-size: var(--small);
 }
 .facts div { justify-content: space-between; gap: var(--gap4); flex-wrap: wrap }
 .facts dd { margin-left: auto; text-align: right }
 .facts dt, .funds dl div { color: var(--soft) }
-.performance { justify-content: space-between; gap: var(--gap6); flex-wrap: wrap }
+.funds { overflow: auto; scrollbar-width: thin }
+.performance { justify-content: space-between; gap: var(--gap6) }
 .performance h2 { justify-content: start; margin-bottom: var(--gap2) }
-.equity { font: var(--bold) var(--quote)/var(--numeric) var(--mono); overflow-wrap: anywhere }
+.equity { font: var(--bold) var(--quote)/var(--short) var(--mono); overflow-wrap: anywhere }
 .excess { display: grid; justify-items: end; gap: var(--gap6); min-width: 0; margin-left: auto }
-.excess .pill { font-family: var(--mono); overflow-wrap: anywhere }
+.excess .pill { font-family: var(--mono); font-size: var(--micro); padding-inline: var(--gap5); text-wrap: balance; overflow-wrap: anywhere }
 .funds dl div { justify-content: space-between; gap: var(--gap8); min-height: var(--field) }
 dd { font-family: var(--mono); color: var(--text); overflow-wrap: anywhere }
-.funds dd { text-align: right; font-size: var(--value) }
+.funds dd { text-align: right; font-size: var(--value); line-height: var(--numeric) }
 dt { flex-shrink: 0 }
-.baseline { color: var(--soft); font-size: var(--small); margin-top: var(--gap8) }
+.baseline { color: var(--soft); font-size: var(--small); margin-top: var(--gap4); text-wrap: balance }
 .ladder h2 i { margin-right: var(--gap5); vertical-align: middle; color: var(--accent) }
 .ladder table { table-layout: fixed }
 .ladder th, .ladder td { height: var(--tier); padding: 0; text-align: center; border: 0 }
 .ladder th { position: static; background: var(--chrome) }
 .ladder th:nth-child(2), .ladder td:nth-child(2) { width: var(--tab); font-size: var(--small) }
 .ladder td { color: var(--soft) }
-.ladder .pill { position: relative; padding-inline: var(--gap18); font-size: var(--body) }
-.ladder .pill i { position: absolute; left: var(--gap7) }
+.ladder .pill { position: relative; padding-inline: var(--gap12); font-size: var(--body) }
+.ladder .pill i { position: absolute; left: var(--gap4); width: var(--gap5); height: var(--gap5) }
 .ledger { grid-area: ledger; border-top: var(--hairline) solid var(--line) }
 [role=tablist] { min-height: var(--tab); gap: var(--gap24); background: var(--panel) }
 [role=tab] { font-size: var(--body); position: relative; min-height: var(--tab) }
@@ -185,10 +192,11 @@ footer { border-top: var(--hairline) solid var(--line); background: var(--chrome
   .chart { height: var(--chart) }
   .ledger { height: var(--stackedLedger) }
   aside {
-    display: grid; grid-template-columns: repeat(2, minmax(0, 1fr));
+    display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); grid-template-rows: max-content 1fr;
     overflow: visible; border-left: 0; border-top: var(--hairline) solid var(--line);
   }
   .funds { grid-column: 2; grid-row: 1 / 3; border-left: var(--hairline) solid var(--line); border-top: 0 }
+  .ladder { grid-row: 1; border-top: 0; border-bottom: var(--hairline) solid var(--line) }
   .credit span { display: inline }
   .embed .chart { height: var(--embedChart) }
   .open-orders .order-source, .open-orders .order-id { display: table-cell }
@@ -220,7 +228,7 @@ footer { border-top: var(--hairline) solid var(--line); background: var(--chrome
   aside section { background: var(--panel) }
   aside .decision { grid-area: decision; padding-block: var(--gap8); border-bottom: var(--hairline) solid var(--line) }
   aside .funds { grid-area: funds; border-left: 0 }
-  aside .ladder { grid-area: ladder }
+  aside .ladder { grid-area: ladder; border-top: var(--hairline) solid var(--line); border-bottom: 0 }
   .decision h2 { margin-bottom: var(--gap3); font-size: var(--body) }
   .decision p { font-size: var(--small) }
   .next { margin-top: var(--gap3) }

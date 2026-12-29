@@ -178,9 +178,13 @@ export function Chart({ data, onPick }: { data: Snapshot; onPick: (time: number)
         const distance = Math.abs(orderPrice - +data.signal.close)
         const title = `${isBuy ? '买' : '卖'} ${number(order.qty)}` + (distance / +data.signal.close < plot.showDeltaBelow ? ` Δ${price(distance)}` : '')
         levels.push(orderPrice)
-        lines.push(candles.createPriceLine({ price: orderPrice, color, lineVisible: false, title, axisLabelTextColor: palette.label }))
-        if (!bars[0] || order.created > data.signal.closeMs) continue
-        const start = Math.max(closeTime(order.created), bars[0].T + 1)
+        const hasSegment = Boolean(bars[0] && order.created <= data.signal.closeMs)
+        lines.push(candles.createPriceLine({
+          price: orderPrice, color, lineVisible: !hasSegment, lineWidth: sizes.hairline, lineStyle: LineStyle.Solid,
+          title, axisLabelTextColor: palette.label,
+        }))
+        if (!hasSegment) continue
+        const start = Math.max(closeTime(order.created), bars[0]!.T + 1)
         const lineSeries = chart.addSeries(LineSeries, {
           color, lineWidth: sizes.hairline, lastValueVisible: false, priceLineVisible: false, crosshairMarkerVisible: false,
           pointMarkersVisible: start === data.signal.closeMs, pointMarkersRadius: plot.pointRadius,

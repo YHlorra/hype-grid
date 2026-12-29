@@ -48,7 +48,7 @@ export type Snapshot = ({ mode: 'live'; monitor: Monitor } | { mode: 'simulation
 }
 
 export function number(value: string | number | null, min = 0, max = 6, signed = false) {
-  if (value === null) return '未知'
+  if (value === null) return '待核账'
   if (value == null || value === '' || !Number.isFinite(+value)) return '—'
   return (+value).toLocaleString('en-US', {
     minimumFractionDigits: min, maximumFractionDigits: max,

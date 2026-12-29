@@ -50,8 +50,8 @@ function Position({ data, book }: SnapshotProps) {
   const { funds: f, signal: s, monitor: m } = data
   const gap = f.gap != null && +f.gap > 0
   const warning = s.side || data.crash || gap || data.status === '行情断线'
-    || (m && (!m.verified || m.alarm || m.withdrawals || m.pending || m.intent !== 'running'))
-  const reserve = f.released ? '已释放' : f.gap == null ? '待核实' : gap ? '缺口' : '保留中'
+    || (m && (m.alarm || m.withdrawals || m.pending || m.intent !== 'running'))
+  const reserve = f.released ? '已释放' : f.gap == null ? '待核账' : gap ? '缺口' : '保留中'
   const reason = m ? data.reason.replace(` · 未决 ${m.pending} · 待撤 ${m.withdrawals}`, '') : data.reason
   const sync = m?.lastSync ? utcSeconds(m.lastSync) : undefined
   const syncLabel = sync && m && sync.startsWith(utc(m.observedAt).slice(0, 10)) ? sync.slice(11) : sync
@@ -69,15 +69,16 @@ function Position({ data, book }: SnapshotProps) {
 
   return <aside>
     <section className="decision">
-      <h2>{m ? '执行状态' : '策略决策'}<span className={`pill ${warning ? 'warning' : m ? 'buy' : 'accent'}`}>{data.status}</span></h2>
+      <h2>{m ? '执行状态' : '策略决策'}<span className={`pill ${warning ? 'warning' : m?.verified ? 'buy' : 'accent'}`}>{data.status}</span></h2>
       <p>{reason}</p>
       {data.crash && <p className="warning">{data.crash}</p>}
       {m && <dl className="facts">
-        <div><dt>账户核账</dt><dd className={m.verified ? 'buy' : 'warning'}>{m.verified ? '已核实' : '未核实'}</dd></div>
+        <div><dt>账户核账</dt><dd className={m.verified ? 'buy' : 'accent'}>{m.verified ? '已核实' : '待核账'}</dd></div>
         <div><dt>上次核账</dt><dd title={sync && `${sync} UTC`}>{syncLabel ? `${syncLabel} UTC` : '暂无'}</dd></div>
         <div><dt>在簿</dt><dd><BookCounts book={book} /></dd></div>
         <div><dt>未决 / 待撤</dt><dd className={m.pending || m.withdrawals ? 'warning' : ''}>{m.pending} / {m.withdrawals}</dd></div>
       </dl>}
+      {m && !m.verified && <p className="baseline">正在核对交易所账户，可用余额将在本轮对账后刷新</p>}
       <p className="next"><small>下一条件</small> {data.next}</p>
       {!!s.side && <p className="warning">{guard(s)}{s.edge > 0 && ` · 边界 ${price(s.edge)}`}</p>}
     </section>
@@ -95,7 +96,7 @@ function Position({ data, book }: SnapshotProps) {
       <dl>
         <div><dt>现金余额</dt><dd title={f.cash}>{number(f.cash, 2, 8)}</dd></div>
         <div><dt>可用现金</dt><dd title={f.freeCash ?? undefined}>{number(f.freeCash, 2, 8)}</dd></div>
-        <div><dt>深跌专款 <span className={`pill ${reserve === '保留中' ? 'accent' : 'warning'}`}>{reserve}</span></dt>
+        <div><dt>深跌专款 <span className={`pill ${f.released || gap ? 'warning' : 'accent'}`}>{reserve}</span></dt>
           <dd title="专款目标">{number(f.reserve, 2)}</dd></div>
         <div><dt>已预留</dt><dd>{number(f.reserved, 2)}</dd></div>
         <div className={gap ? 'warning' : ''}><dt>资金缺口</dt><dd>{number(f.gap, 2)}</dd></div>

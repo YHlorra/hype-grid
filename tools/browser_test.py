@@ -35,13 +35,33 @@ def monitor_controls(page, base):
         if not response.ok:
             return route.fulfill(status=response.status)
         snap = response.json()
+        created = snap['signal']['closeMs'] + 1
         snap.update(mode='live', timeline=snap['timeline'][-5:], monitor=dict(
-            observedAt=snap['signal']['closeMs'], verified=False, lastSync=None,
+            observedAt=created, verified=False, lastSync=None,
             intent='paused', pending=0, withdrawals=0, alarm=None, window=5))
+        snap['funds'].update(freeCash=None, freeHype=None, lockedHype=None, reserved=None, gap=None)
+        snap['orders'] = [dict(id='forming', side='buy', price='50', qty='0.24',
+                               status='在簿', onBook=True, created=created)]
         route.fulfill(json=snap)
 
     page.route(base+'v1/snapshot*', fixture)
     page.goto(base)
+    page.get_by_text('正在核对交易所账户，可用余额将在本轮对账后刷新').wait_for()
+    assert page.locator('.funds dd').all_text_contents().count('待核账') == 5
+    # Probe the same row across the plot, clear of the right-hand label on narrow charts.
+    page.wait_for_function("""() => {
+      const plot = document.querySelector('.canvas')
+      const buy = getComputedStyle(plot).getPropertyValue('--buy').match(/[0-9a-f]{2}/gi).map(v => parseInt(v, 16))
+      return [...plot.querySelectorAll('canvas')].some(c => {
+        if (c.width < plot.clientWidth / 2 || !c.height) return false
+        const ctx = c.getContext('2d')
+        const columns = [0.05, 0.2, 0.4, 0.6, 0.8].map(x => ctx.getImageData(c.width*x, 0, 1, c.height).data)
+        for (let i = 0; i < c.height*4; i += 4) {
+          if (columns.every(col => buy.every((v, j) => col[i+j] === v))) return true
+        }
+        return false
+      })
+    }""")
     page.get_by_role('tab', name='状态历史').click()
     page.locator('.more').click()
     page.get_by_text(re.compile('返回当前快照列表')).wait_for()
@@ -116,6 +136,9 @@ def exercise(page, base, output, proc):
     def capture(name, full=False):
         settle()
         assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
+        if name in ('terminal', 'embed'):
+            rows = page.locator('.ladder tbody tr')
+            assert rows.count() == 4 and rows.last.evaluate('row => row.getBoundingClientRect().bottom <= innerHeight')
         credit = page.locator('.credit a')
         assert credit.is_visible() and credit.get_attribute('href') == 'https://www.tradingview.com/'
         page.screenshot(path=output / (name+'.png'), full_page=full)
@@ -201,6 +224,7 @@ def exercise(page, base, output, proc):
     proc.wait(5)
     page.locator('[role=alert]').wait_for()
     assert page.locator('.quote strong').is_visible()
+    page.locator('[role=alert]').scroll_into_view_if_needed()
     capture('offline')
     print('passed: read-only, history, SSE, zoom, crosshair, layer toggles, fill selection, embed, disconnect')
 
