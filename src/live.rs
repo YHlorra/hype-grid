@@ -28,7 +28,7 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 use tokio::{
-    sync::mpsc,
+    sync::{mpsc, oneshot},
     time::{sleep, timeout},
 };
 
@@ -37,6 +37,22 @@ fn wall() -> i64 {
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_millis() as i64)
 }
+
+async fn wait_for_detach(detach: &mut Option<oneshot::Receiver<()>>) {
+    match detach {
+        Some(rx) => {
+            let _ = rx.await;
+        }
+        None => std::future::pending().await,
+    }
+}
+
+enum Work {
+    Wait,
+    Prepare(u64),
+    InFlight,
+}
+
 struct Driver {
     run: Session,
     model: Model,
@@ -44,6 +60,8 @@ struct Driver {
     seq: u64,
     ticks: mpsc::Receiver<Tick>,
     commands: mpsc::Receiver<String>,
+    detach: Option<oneshot::Receiver<()>>,
+    detaching: bool,
     monitor: Option<Monitor>,
     archive: crate::monitor::Archive,
     book: Option<Book>,
@@ -55,6 +73,24 @@ struct Driver {
     wake: bool,
 }
 impl Driver {
+    fn begin_detach(&mut self) {
+        self.detach = None;
+        self.detaching = true;
+        self.wake = true;
+    }
+
+    // Also check between awaits, especially after committing the dispatch intent.
+    fn detach_requested(&mut self) -> bool {
+        if self
+            .detach
+            .as_mut()
+            .is_some_and(|rx| !matches!(rx.try_recv(), Err(oneshot::error::TryRecvError::Empty)))
+        {
+            self.begin_detach();
+        }
+        self.detaching
+    }
+
     fn status(&self, now: i64) -> serde_json::Value {
         let l = &self.run.ledger;
         let a = self.verified.as_ref().and_then(|a| l.available(a).ok());
@@ -202,9 +238,14 @@ impl Driver {
     // Signed bytes live only inside this call chain. Poll risk and controls first,
     // including while a REST read, bridge process or exchange write is pending.
     async fn during<T>(&mut self, job: impl Future<Output = T>) -> Result<T> {
-        self.drive(job, None)
+        self.drive(job, Work::InFlight)
             .await?
             .ok_or_else(|| "interrupted write".into())
+    }
+    // Clock and order-status reads remain useful across revisions, but can be
+    // dropped immediately on EOF, just like an idle timer.
+    async fn wait<T>(&mut self, job: impl Future<Output = T>) -> Result<Option<T>> {
+        self.drive(job, Work::Wait).await
     }
     /// Abort only work that cannot have sent a transaction. A polled write
     /// always goes through `during`, even after a stop or circuit trip.
@@ -213,23 +254,33 @@ impl Driver {
         job: impl Future<Output = T>,
         revision: u64,
     ) -> Result<Option<T>> {
-        self.drive(job, Some(revision)).await
+        self.drive(job, Work::Prepare(revision)).await
     }
-    async fn drive<T>(
-        &mut self,
-        job: impl Future<Output = T>,
-        revision: Option<u64>,
-    ) -> Result<Option<T>> {
+    async fn drive<T>(&mut self, job: impl Future<Output = T>, work: Work) -> Result<Option<T>> {
         tokio::pin!(job);
         loop {
-            if revision.is_some_and(|r| self.revision != r) {
+            if self.detaching {
+                // Once submitted, finish the write and let dispatch persist its receipt.
+                return Ok(match work {
+                    Work::InFlight => Some(job.await),
+                    Work::Prepare(_) | Work::Wait => None,
+                });
+            }
+            if matches!(work, Work::Prepare(revision) if self.revision != revision) {
                 return Ok(None);
             }
             tokio::select! {biased;
+                _=wait_for_detach(&mut self.detach)=>self.begin_detach(),
                 signal=tokio::signal::ctrl_c()=>{signal?;self.control("stop")?;},
                 Some(cmd)=self.commands.recv()=>self.control(&cmd)?,
                 tick=self.ticks.recv()=>self.tick(tick.ok_or("market task stopped; check resting orders")?)?,
-                answer=&mut job=>return Ok(Some(answer)),
+                answer=&mut job=>{
+                    // EOF can arrive in the same poll that completes the job.
+                    if self.detach_requested() && !matches!(work, Work::InFlight) {
+                        return Ok(None);
+                    }
+                    return Ok(Some(answer));
+                },
             }
         }
     }
@@ -378,7 +429,9 @@ impl Driver {
         self.run.preparing = None;
         let Some(bytes) = valid else {
             self.run.unsent(&p, &before, queue)?;
-            self.inhibit("not_sent_signer_or_recheck", false)?;
+            if !self.detaching {
+                self.inhibit("not_sent_signer_or_recheck", false)?;
+            }
             return self.save("not_sent");
         };
         // Only this transition creates an uncertain transport outcome on restart.
@@ -391,7 +444,7 @@ impl Driver {
                     && (matches!(p.action, Action::Cancel(_))
                         || (self.fresh(high) && high - self.run.last_sync <= 10_000))
             });
-        if !still_valid {
+        if self.detach_requested() || !still_valid {
             self.run.unsent(&p, &before, queue)?;
             return self.save("not_sent");
         }

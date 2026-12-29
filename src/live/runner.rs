@@ -45,9 +45,12 @@ impl Driver {
             if let Some(i) = self.run.withdrawals.iter().position(|v| *v == id) {
                 self.run.withdrawals.rotate_left(i + 1);
             }
-            let status = self
-                .during(env.client.order_status(OrderId::Cloid(&id)))
-                .await?;
+            let Some(status) = self
+                .wait(env.client.order_status(OrderId::Cloid(&id)))
+                .await?
+            else {
+                return Ok(());
+            };
             if let Ok(s) = status
                 && s.state == OrderState::Open
                 && self.run.withdrawals.contains(&id)
@@ -166,10 +169,58 @@ impl Driver {
         }
         Ok(())
     }
-    async fn operate(&mut self, env: &Environment<'_>, mut clock: Clock) -> Result<()> {
-        let mut sampled = Instant::now();
+    async fn next_cycle(
+        &mut self,
+        env: &Environment<'_>,
+        clock: &mut Clock,
+        sampled: &mut Instant,
+    ) -> Result<Duration> {
+        if sampled.elapsed() > Duration::from_secs(28) || clock.bounds_ms().is_err() {
+            let Some(sample) = self.wait(env.venue.clock()).await? else {
+                return Ok(Duration::ZERO);
+            };
+            match sample {
+                Ok(c) => {
+                    *clock = c;
+                    *sampled = Instant::now();
+                }
+                Err(_) => {
+                    self.inhibit("clock_unavailable", true)?;
+                    return Ok(Duration::from_secs(10));
+                }
+            }
+        }
+        if self.detach_requested() {
+            return Ok(Duration::ZERO);
+        }
+        if let Err(e) = self.cycle(env, clock).await {
+            if e.downcast_ref::<hype_grid::venue::VenueError>().is_some() {
+                self.inhibit("venue_unavailable", true)?;
+            } else {
+                return Err(e);
+            }
+        }
+        let seconds = if !self.run.backoff.is_empty()
+            || (!self.run.withdrawals.is_empty() && self.run.alarm.is_none())
+        {
+            1
+        } else if self.run.alarm.is_some() {
+            12
+        } else {
+            8
+        };
+        Ok(Duration::from_secs(seconds))
+    }
+
+    pub(super) async fn operate(
+        &mut self,
+        mut cycle: impl AsyncFnMut(&mut Self) -> Result<Duration>,
+    ) -> Result<()> {
         let mut next = Instant::now();
         loop {
+            if self.detach_requested() {
+                return Ok(());
+            }
             if let Some(t) = self.stopping {
                 if self.run.ledger.active().next().is_none() {
                     return Ok(());
@@ -179,46 +230,59 @@ impl Driver {
                 }
             }
             if !self.wake && Instant::now() < next {
-                self.during(sleep(
+                self.wait(sleep(
                     next.saturating_duration_since(Instant::now())
                         .min(Duration::from_millis(250)),
                 ))
                 .await?;
+                if self.detaching {
+                    return Ok(());
+                }
                 continue;
             }
             self.wake = false;
-            if sampled.elapsed() > Duration::from_secs(28) || clock.bounds_ms().is_err() {
-                match self.during(env.venue.clock()).await? {
-                    Ok(c) => {
-                        clock = c;
-                        sampled = Instant::now();
-                    }
-                    Err(_) => {
-                        self.inhibit("clock_unavailable", true)?;
-                        next = Instant::now() + Duration::from_secs(10);
-                        continue;
-                    }
-                }
-            }
-            if let Err(e) = self.cycle(env, &clock).await {
-                if e.downcast_ref::<hype_grid::venue::VenueError>().is_some() {
-                    self.inhibit("venue_unavailable", true)?;
-                } else {
-                    return Err(e);
-                }
-            }
-            let seconds = if !self.run.backoff.is_empty()
-                || (!self.run.withdrawals.is_empty() && self.run.alarm.is_none())
-            {
-                1
-            } else if self.run.alarm.is_some() {
-                12
-            } else {
-                8
-            };
-            next = Instant::now() + Duration::from_secs(seconds);
+            let delay = cycle(self).await?;
+            next = Instant::now() + delay;
         }
     }
+}
+
+pub(super) fn parse_options(
+    mode: &str,
+    mut args: impl Iterator<Item = String>,
+) -> Result<(Option<u16>, bool)> {
+    let mut port = None;
+    let mut headless = false;
+    while let Some(flag) = args.next() {
+        match flag.as_str() {
+            "--monitor" if port.is_some() => return Err("duplicate --monitor".into()),
+            "--monitor" => {
+                let value = args.next().ok_or("missing monitor port")?;
+                port = Some(value.parse::<u16>().map_err(|_| "invalid monitor port")?);
+            }
+            "--headless" if mode != "restart" => {
+                return Err("--headless is only allowed with live restart".into());
+            }
+            "--headless" if headless => return Err("duplicate --headless".into()),
+            "--headless" => headless = true,
+            _ => return Err("unexpected live option".into()),
+        }
+    }
+    if !matches!(mode, "preview" | "approve" | "restart") {
+        return Err("invalid live command".into());
+    }
+    Ok((port, headless))
+}
+
+pub(super) fn detach_on_eof(mut input: impl io::Read + Send + 'static) -> oneshot::Receiver<()> {
+    let (tx, rx) = oneshot::channel();
+    std::thread::spawn(move || {
+        // The pipe only controls lifetime. Never decode or execute its contents.
+        let mut buffer = [0; 1024];
+        while let Ok(1..) = input.read(&mut buffer) {}
+        let _ = tx.send(());
+    });
+    rx
 }
 
 pub(crate) async fn launch(mut args: impl Iterator<Item = String>) -> Result<()> {
@@ -226,14 +290,7 @@ pub(crate) async fn launch(mut args: impl Iterator<Item = String>) -> Result<()>
         .next()
         .ok_or("live requires preview, approve or restart")?;
     let path = PathBuf::from(args.next().ok_or("missing local configuration")?);
-    let port = match args.next().as_deref() {
-        None => None,
-        Some("--monitor") => Some(args.next().ok_or("missing monitor port")?.parse::<u16>()?),
-        _ => return Err("unexpected live option".into()),
-    };
-    if args.next().is_some() || !matches!(mode.as_str(), "preview" | "approve" | "restart") {
-        return Err("invalid live command".into());
-    }
+    let (port, headless) = parse_options(&mode, args)?;
     let cfg = Config::read(&path)?;
     let binding = cfg.binding()?;
     if mode == "preview" {
@@ -258,7 +315,12 @@ pub(crate) async fn launch(mut args: impl Iterator<Item = String>) -> Result<()>
     }
     let db = Store::open(&path_db, &scope)?;
     let venue = Venue::new(cfg.network)?;
-    let (market, clock) = tokio::try_join!(venue.market(), venue.clock())?;
+    let mut detach = headless.then(|| detach_on_eof(io::stdin()));
+    let (market, clock) = tokio::select! {
+        biased;
+        _ = wait_for_detach(&mut detach) => return Ok(()),
+        setup = async { tokio::try_join!(venue.market(), venue.clock()) } => setup?,
+    };
     let now = clock.bounds_ms()?.1;
     let (seq, run) = if let Some(record) = db.latest()? {
         let mut run: Session =
@@ -293,7 +355,7 @@ pub(crate) async fn launch(mut args: impl Iterator<Item = String>) -> Result<()>
     };
     let model = run.model(&market)?;
     let monitor = match port {
-        Some(p) => Some(crate::monitor::start(p, &path_db, &scope).await?),
+        Some(p) => Some(crate::monitor::start(p, &path_db, &scope, headless).await?),
         None => None,
     };
     let (tx, ticks) = mpsc::channel(32);
@@ -305,6 +367,8 @@ pub(crate) async fn launch(mut args: impl Iterator<Item = String>) -> Result<()>
         seq,
         ticks,
         commands,
+        detach,
+        detaching: false,
         monitor,
         archive: Default::default(),
         book: None,
@@ -320,13 +384,18 @@ pub(crate) async fn launch(mut args: impl Iterator<Item = String>) -> Result<()>
     let elapsed = clock.now_ms()? / BAR_MS - previous / BAR_MS;
     if previous > 0 && elapsed > hype_grid::MAX_CHECKPOINT_AGE_MS / BAR_MS {
         let count = hype_grid::CHECKPOINT_BARS + usize::try_from(elapsed)?;
-        if let Ok(bars) = venue.candles(&market, count, &clock).await {
+        let history = tokio::select! {
+            biased;
+            _ = wait_for_detach(&mut driver.detach) => return Ok(()),
+            result = venue.candles(&market, count, &clock) => result,
+        };
+        if let Ok(bars) = history {
             driver.tick(Tick::Sync(bars, clock.bounds_ms()?.1))?;
         } else {
             driver.inhibit("history_conflict_or_gap", true)?;
         }
     }
-    if io::stdin().is_terminal() {
+    if !headless && io::stdin().is_terminal() {
         println!(
             "Local controls: status | pause | resume | stop | revoke. Ctrl+C requests stop and cleanup."
         );
@@ -353,7 +422,11 @@ pub(crate) async fn launch(mut args: impl Iterator<Item = String>) -> Result<()>
         signer,
     };
     let ingest = tokio::spawn(feed::stream(cfg.network, tx));
-    let res = driver.operate(&env, clock).await;
+    let mut clock = clock;
+    let mut sampled = Instant::now();
+    let res = driver
+        .operate(async |d| d.next_cycle(&env, &mut clock, &mut sampled).await)
+        .await;
     ingest.abort();
     let _ = ingest.await;
     if res.is_err() {

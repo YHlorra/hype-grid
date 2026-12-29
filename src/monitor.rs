@@ -420,18 +420,21 @@ fn password_digest(password: &str) -> Result<[u8; 32]> {
     Ok(Sha256::digest(request.headers()[header::AUTHORIZATION].as_bytes()).into())
 }
 
-pub async fn start(port: u16, path: &Path, scope: &str) -> Result<Monitor> {
-    if !io::stdin().is_terminal() || !io::stderr().is_terminal() || !io::stdout().is_terminal() {
+pub async fn start(port: u16, path: &Path, scope: &str, silent: bool) -> Result<Monitor> {
+    if !silent
+        && (!io::stdin().is_terminal()
+            || !io::stderr().is_terminal()
+            || !io::stdout().is_terminal())
+    {
         return Err("--monitor requires an interactive terminal without redirection".into());
     }
-    let root = std::env::current_exe()?
+    let root = path
         .parent()
-        .ok_or("executable directory unavailable")?
-        .join("live-state");
+        .ok_or("monitor database directory unavailable")?;
     let listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, port)).await?;
     let host = listener.local_addr()?.to_string();
-    let (password, digest) = credentials(&root)?;
-    let discovery = DiscoveryFile::create(&root, &host, &password)?;
+    let (password, digest) = credentials(root)?;
+    let discovery = DiscoveryFile::create(root, &host, &password)?;
     let (tx, latest) = watch::channel(0);
     let rx = Reader {
         latest,
@@ -444,11 +447,13 @@ pub async fn start(port: u16, path: &Path, scope: &str) -> Result<Monitor> {
         .with_state(rx);
     let app = server::routes(api, host.clone(), Some(digest));
     let (stop, shutdown) = oneshot::channel();
-    writeln!(
-        io::stderr().lock(),
-        "只读监控 http://{host}/  用户 grid  密码文件 {}",
-        password.0.display()
-    )?;
+    if !silent {
+        writeln!(
+            io::stderr().lock(),
+            "只读监控 http://{host}/  用户 grid  密码文件 {}",
+            password.0.display()
+        )?;
+    }
     tokio::spawn(async move {
         let _ = axum::serve(listener, app)
             .with_graceful_shutdown(async {
@@ -544,6 +549,91 @@ mod tests {
             .join(format!("monitor-test-{}", random_hex().unwrap()));
         fs::create_dir(&path).unwrap();
         path
+    }
+
+    #[tokio::test]
+    async fn silent_monitor_serves_authenticated_snapshots_and_cleans_up() {
+        let root = scratch();
+        let path = root.join("history.sqlite");
+        let mut store = hype_grid::store::Store::open(&path, "test").unwrap();
+        let mut engine = Simulation::demo(Assumption::Normal);
+        for i in 0..WARMUP {
+            engine.advance(synthetic(i as u64)).unwrap();
+        }
+        let change = engine.advance(synthetic(WARMUP as u64)).unwrap().unwrap();
+        let mut frame = Frame::project(&engine, &change, 1, "fixture").unwrap();
+        frame.mode = "live".into();
+        let record = Record {
+            summary: frame.summary.clone(),
+            health: json!({"intent": "Running"}),
+            anchor: 1,
+            image: Some(Image {
+                candles: vec![frame.bar.clone()],
+                frame,
+            }),
+        };
+        let bytes = serde_json::to_vec(&json!({"archive": record})).unwrap();
+        store
+            .commit(
+                0,
+                engine.model.signal().unwrap().close_ms,
+                "fixture",
+                b"checkpoint",
+                &bytes,
+            )
+            .unwrap();
+        let monitor = start(0, &path, "test", true).await.unwrap();
+        monitor.committed(1);
+        let discovery = root.join("monitor.json");
+        let info: Value = serde_json::from_slice(&fs::read(&discovery).unwrap()).unwrap();
+        let key = root.join(info["keyFile"].as_str().unwrap());
+        assert!(
+            key.file_name()
+                .unwrap()
+                .to_string_lossy()
+                .starts_with("monitor-")
+        );
+        assert_eq!(key.extension().unwrap(), "key");
+        let password = fs::read_to_string(&key).unwrap();
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let url = format!("http://{}/v1/snapshot", info["host"].as_str().unwrap());
+        assert_eq!(
+            client.get(&url).send().await.unwrap().status(),
+            StatusCode::UNAUTHORIZED
+        );
+        let response = client
+            .get(&url)
+            .basic_auth("grid", Some(&password))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+        let snapshot: Value = response.json().await.unwrap();
+        assert_eq!(snapshot["seq"], 1);
+        assert_eq!(snapshot["mode"], "live");
+        assert_eq!(
+            client
+                .post(&url)
+                .basic_auth("grid", Some(&password))
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::METHOD_NOT_ALLOWED
+        );
+        drop(monitor);
+        assert!(!discovery.exists());
+        assert!(!key.exists());
+        drop(client);
+        drop(store);
+        tokio::time::timeout(std::time::Duration::from_secs(2), async {
+            while fs::remove_dir_all(&root).is_err() {
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
     }
 
     #[tokio::test]

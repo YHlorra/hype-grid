@@ -26,7 +26,7 @@ const MAX_INTERVAL_MS: u64 = 3_600_000;
 
 fn usage() -> String {
     format!(
-        "HYPE Grid • HYPE/USDC spot\n  hype-grid [demo | paper | replay <{BAR_INTERVAL}.json>] [--data DIR] [--port PORT] [--interval-ms MS] [--stress] [--once]\n  hype-grid inspect\n  hype-grid live preview CONFIG\n  hype-grid live (approve | restart) CONFIG [--monitor PORT]\n\nLive requires explicit local authorization and an isolated agent. For demo and replay no wallet is required. Demo uses synthetic prices. Replay reads a local Hyperliquid candleSnapshot.\n--once finishes without starting the UI. paper and inspect use public market data only."
+        "HYPE Grid • HYPE/USDC spot\n  hype-grid [demo | paper | replay <{BAR_INTERVAL}.json>] [--data DIR] [--port PORT] [--interval-ms MS] [--stress] [--once]\n  hype-grid inspect\n  hype-grid live preview CONFIG\n  hype-grid live approve CONFIG [--monitor PORT]\n  hype-grid live restart CONFIG [--monitor PORT] [--headless]\n\nLive requires explicit local authorization and an isolated agent. For demo and replay no wallet is required. Demo uses synthetic prices. Replay reads a local Hyperliquid candleSnapshot.\n--once finishes without starting the UI. paper and inspect use public market data only."
     )
 }
 

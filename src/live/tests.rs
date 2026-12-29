@@ -69,6 +69,8 @@ fn test_driver() -> (Fixture, Driver, Binding, Snapshot) {
         seq: 0,
         ticks: mpsc::channel(2).1,
         commands: mpsc::channel(2).1,
+        detach: None,
+        detaching: false,
         monitor: None,
         archive: Default::default(),
         book: Some(Book {
@@ -91,6 +93,153 @@ fn crash(at: i64) -> Tick {
         ask: dec!(50.001),
         time: at,
     })
+}
+
+#[test]
+fn headless_is_restart_only_and_independent_of_monitor_order() {
+    let parse = |mode, options: &str| {
+        runner::parse_options(mode, options.split_whitespace().map(str::to_owned))
+    };
+    for mode in ["preview", "approve"] {
+        assert_eq!(
+            parse(mode, "--headless").unwrap_err().to_string(),
+            "--headless is only allowed with live restart"
+        );
+    }
+    assert_eq!(
+        parse("approve", "--monitor 9000").unwrap(),
+        (Some(9000), false)
+    );
+    assert_eq!(parse("restart", "").unwrap(), (None, false));
+    assert_eq!(parse("restart", "--headless").unwrap(), (None, true));
+    for options in ["--headless --monitor 0", "--monitor 0 --headless"] {
+        assert_eq!(parse("restart", options).unwrap(), (Some(0), true));
+    }
+    for options in [
+        "--headless --headless",
+        "--monitor 0 --headless --monitor 1",
+        "--monitor",
+        "--monitor --headless",
+        "--monitor -1",
+        "--monitor 65536",
+        "--monitor invalid",
+        "--headless --unknown",
+        "--monitor 0 extra",
+    ] {
+        assert!(parse("restart", options).is_err(), "{options}");
+    }
+}
+
+#[tokio::test]
+async fn headless_pipe_eof_wakes_idle_driver_without_stopping_or_withdrawing() {
+    use std::io::Write;
+
+    let (dir, mut d, _, _) = test_driver();
+    let (_market, ticks) = mpsc::channel(1);
+    d.ticks = ticks;
+    let (input, mut writer) = io::pipe().unwrap();
+    d.detach = Some(runner::detach_on_eof(input));
+    d.save("start").unwrap();
+    let before = d.run.ledger.clone();
+    writer.write_all(b"pause\nstop\nrevoke\n\xff").unwrap();
+    let mut cycles = 0;
+    {
+        let mut operation = std::pin::pin!(d.operate(async |_| {
+            cycles += 1;
+            Ok(Duration::from_secs(12))
+        }));
+        assert!(futures_util::poll!(&mut operation).is_pending());
+        let start = Instant::now();
+        drop(writer);
+        timeout(Duration::from_millis(250), operation)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(start.elapsed() < Duration::from_millis(250));
+    }
+    assert_eq!(cycles, 1);
+    assert!(d.detaching && d.wake && d.stopping.is_none());
+    assert_eq!(d.run.authority.intent(), Intent::Running);
+    assert!(d.run.withdrawals.is_empty());
+    assert_eq!(d.run.ledger, before);
+    drop(d);
+    let store = Store::open(&dir.0.join("local.sqlite"), "offline").unwrap();
+    let saved: Session = serde_json::from_slice(&store.latest().unwrap().unwrap().state).unwrap();
+    assert_eq!(saved.authority.intent(), Intent::Running);
+    assert!(saved.withdrawals.is_empty());
+    assert_eq!(saved.ledger, before);
+}
+
+#[tokio::test]
+async fn headless_read_error_also_detaches() {
+    struct BrokenPipe;
+    impl io::Read for BrokenPipe {
+        fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+            Err(io::ErrorKind::BrokenPipe.into())
+        }
+    }
+    timeout(Duration::from_secs(1), runner::detach_on_eof(BrokenPipe))
+        .await
+        .unwrap()
+        .unwrap();
+}
+
+#[tokio::test]
+async fn queued_detach_prevents_the_first_cycle() {
+    let (_dir, mut d, _, _) = test_driver();
+    let (tx, rx) = oneshot::channel();
+    d.detach = Some(rx);
+    tx.send(()).unwrap();
+    d.operate(async |_| panic!("cycle started after EOF"))
+        .await
+        .unwrap();
+    assert!(d.detaching && d.wake);
+    assert_eq!(d.run.authority.intent(), Intent::Running);
+    assert!(d.run.withdrawals.is_empty());
+}
+
+#[tokio::test]
+async fn detach_interrupts_preparation_and_prevents_further_work() {
+    let (_dir, mut d, _, _) = test_driver();
+    let (_market, ticks) = mpsc::channel(1);
+    d.ticks = ticks;
+    let (tx, rx) = oneshot::channel();
+    d.detach = Some(rx);
+    let mut completed = false;
+    let job = async {
+        tx.send(()).unwrap();
+        tokio::task::yield_now().await;
+        completed = true;
+    };
+    assert!(d.prepare(job, d.revision).await.unwrap().is_none());
+    assert!(d.detaching && d.wake && !completed);
+    assert!(
+        d.prepare(std::future::ready(()), d.revision)
+            .await
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[tokio::test]
+async fn detach_allows_in_flight_write_to_finish() {
+    let (_dir, mut d, _, _) = test_driver();
+    let (_market, ticks) = mpsc::channel(1);
+    d.ticks = ticks;
+    let (tx, rx) = oneshot::channel();
+    d.detach = Some(rx);
+    let receipt = d
+        .during(async {
+            tx.send(()).unwrap();
+            tokio::task::yield_now().await;
+            Outcome::Resting(7)
+        })
+        .await
+        .unwrap();
+    assert_eq!(receipt, Outcome::Resting(7));
+    assert!(d.detaching && d.wake);
+    assert_eq!(d.run.authority.intent(), Intent::Running);
+    assert!(d.run.withdrawals.is_empty());
 }
 
 #[test]
