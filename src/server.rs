@@ -10,7 +10,7 @@ use axum::{
     },
     routing::get,
 };
-use hype_grid::{candle::Candle, market::Network, store::Store};
+use hype_grid::{candle::Candle, market::Network, store::SnapshotReader};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -311,16 +311,25 @@ pub(super) use candles_api::routes as candle_routes;
 
 #[derive(Clone)]
 struct ReadModel {
-    reader: Arc<Mutex<Store>>,
+    reader: Arc<Mutex<SnapshotReader>>,
     warm: Arc<Vec<Candle>>,
     latest: watch::Receiver<Arc<Value>>,
 }
 impl ReadModel {
-    async fn read(&self, before: u64, n: usize) -> Api<Vec<view::Frame>> {
+    async fn read<T: Send + 'static>(
+        &self,
+        before: u64,
+        n: usize,
+        decode: impl FnOnce(Vec<(u64, Vec<u8>)>) -> Result<T> + Send + 'static,
+    ) -> Api<T> {
         let db = self.reader.clone();
         tokio::task::spawn_blocking(move || {
-            let locked = db.lock().map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
-            frames(&locked, before, n).map_err(|_| StatusCode::SERVICE_UNAVAILABLE)
+            let rows = db
+                .lock()
+                .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?
+                .history(before, n)
+                .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+            decode(rows).map_err(|_| StatusCode::SERVICE_UNAVAILABLE)
         })
         .await
         .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?
@@ -356,16 +365,35 @@ async fn snapshot(State(data): State<ReadModel>, Query(point): Query<Point>) -> 
     if seq == 0 || seq >= i64::MAX as u64 {
         return Err(StatusCode::BAD_REQUEST);
     }
-    let history = data.read(seq + 1, view::SNAPSHOT_WINDOW).await?;
+    let history = data.read(seq + 1, view::SNAPSHOT_WINDOW, frames).await?;
     if history.last().map(|f| f.summary.seq) != Some(seq) {
         return Err(StatusCode::NOT_FOUND);
     }
     Ok(Json(view::snapshot(&history, &data.warm).ok_or(StatusCode::NOT_FOUND)?).into_response())
 }
+fn summaries(rows: Vec<(u64, Vec<u8>)>) -> Result<Vec<view::Summary>> {
+    // The history list needs no order, fill, fund or chart objects.
+    #[derive(Deserialize)]
+    struct Header {
+        summary: view::Summary,
+    }
+    rows.into_iter()
+        .map(|(seq, raw)| {
+            let Header { summary } = serde_json::from_slice(&raw)?;
+            if summary.seq != seq {
+                return Err("snapshot sequence mismatch".into());
+            }
+            Ok(summary)
+        })
+        .collect()
+}
+
 async fn history(State(data): State<ReadModel>, Query(page): Query<Page>) -> Api<Response> {
     let n = page.size()?;
-    let frames = data.read(page.before.unwrap_or(u64::MAX), n).await?;
-    Ok(Json(frames.into_iter().map(|f| f.summary).collect::<Vec<_>>()).into_response())
+    let rows = data
+        .read(page.before.unwrap_or(u64::MAX), n, summaries)
+        .await?;
+    Ok(Json(rows).into_response())
 }
 async fn events(State(data): State<ReadModel>) -> Response {
     event_stream(WatchStream::new(data.latest).filter_map(|v| v["seq"].as_u64()))
@@ -499,7 +527,9 @@ pub(super) async fn serve(
     let listener = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, opt.port)).await?;
     let host = listener.local_addr()?.to_string();
     let (tx, latest) = watch::channel(Arc::new(run.current()?));
-    let reader = Store::open(&run.path, &run.key)?;
+    // Run::load already verified the entire ledger. Serve only public rows,
+    // checking their individual digests on each read.
+    let reader = SnapshotReader::open(&run.path, &run.key)?;
     let state = ReadModel {
         reader: Arc::new(Mutex::new(reader)),
         warm: Arc::new(run.warm.clone()),
@@ -555,6 +585,27 @@ pub(super) async fn serve(
 #[cfg(all(test, feature = "ui"))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn history_matches_the_stored_summary_and_rejects_sequence_mismatches() {
+        use hype_grid::{
+            WARMUP,
+            simulation::{Assumption, Simulation, synthetic},
+        };
+        let mut engine = Simulation::demo(Assumption::Normal);
+        for i in 0..WARMUP {
+            engine.advance(synthetic(i as u64)).unwrap();
+        }
+        let changes = engine.advance(synthetic(WARMUP as u64)).unwrap().unwrap();
+        let frame = view::Frame::project(&engine, &changes, 1, "test").unwrap();
+        let raw = serde_json::to_vec(&frame).unwrap();
+        assert_eq!(
+            json!(summaries(vec![(1, raw.clone())]).unwrap()),
+            json!([frame.summary])
+        );
+        assert!(summaries(vec![(2, raw)]).is_err());
+        assert!(summaries(vec![(1, b"{}".to_vec())]).is_err());
+    }
 
     #[tokio::test]
     async fn embed_redirect_preserves_proxy_prefix_query_and_assets() {

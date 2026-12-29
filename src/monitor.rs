@@ -6,9 +6,10 @@ use crate::{
 };
 use axum::{
     Json, Router,
+    body::Bytes,
     extract::{Query, State},
     http::{StatusCode, header},
-    response::Response,
+    response::{IntoResponse, Response},
     routing::get,
 };
 use hype_grid::{
@@ -53,10 +54,21 @@ struct Row {
 #[derive(Clone, Copy, Default)]
 pub struct Archive(Option<([u8; 32], u64)>);
 
+struct CachedSnapshot {
+    seq: u64,
+    version: i64,
+    bytes: Bytes,
+}
+
+struct ReaderState {
+    db: SnapshotReader,
+    snapshot: Option<CachedSnapshot>,
+}
+
 #[derive(Clone)]
 struct Reader {
     latest: watch::Receiver<u64>,
-    db: Arc<std::sync::Mutex<SnapshotReader>>,
+    db: Arc<std::sync::Mutex<ReaderState>>,
 }
 
 #[derive(Deserialize)]
@@ -302,15 +314,22 @@ type Api<T> = std::result::Result<T, StatusCode>;
 const UNAVAILABLE: StatusCode = StatusCode::SERVICE_UNAVAILABLE;
 
 impl Reader {
+    fn new(latest: watch::Receiver<u64>, db: SnapshotReader) -> Self {
+        Self {
+            latest,
+            db: Arc::new(std::sync::Mutex::new(ReaderState { db, snapshot: None })),
+        }
+    }
+
     async fn read<T: Send + 'static>(
         &self,
-        f: impl FnOnce(&SnapshotReader, u64) -> Api<T> + Send + 'static,
+        f: impl FnOnce(&mut ReaderState, u64) -> Api<T> + Send + 'static,
     ) -> Api<T> {
         let end = *self.latest.borrow();
         let db = self.db.clone();
         tokio::task::spawn_blocking(move || {
-            let db = db.lock().map_err(|_| UNAVAILABLE)?;
-            f(&db, end)
+            let mut db = db.lock().map_err(|_| UNAVAILABLE)?;
+            f(&mut db, end)
         })
         .await
         .map_err(|_| UNAVAILABLE)?
@@ -405,15 +424,47 @@ fn archived(db: &SnapshotReader, end: u64, point: Point) -> Api<Value> {
     Ok(data)
 }
 
-async fn snapshot(State(rx): State<Reader>, Query(point): Query<Point>) -> Api<Json<Value>> {
-    rx.read(move |db, end| archived(db, end, point))
-        .await
-        .map(Json)
+// Keep the encoded latest projection until either a new commit is announced or
+// SQLite observes an external commit. Historical reads always verify their rows.
+async fn snapshot_response(State(rx): State<Reader>, Query(point): Query<Point>) -> Api<Response> {
+    let current = point.seq.is_none() && point.close.is_none();
+    let bytes = rx
+        .read(move |db, end| {
+            let version = if current {
+                db.db.data_version().map_err(|_| UNAVAILABLE)?
+            } else {
+                0
+            };
+            if current {
+                if let Some(value) = db.snapshot.as_ref()
+                    && value.seq == end
+                    && value.version == version
+                {
+                    return Ok(value.bytes.clone());
+                }
+                // Discard before rebuilding so failures cannot resurrect a stale value.
+                db.snapshot = None;
+            }
+            let data = archived(&db.db, end, point)?;
+            let bytes = Bytes::from(serde_json::to_vec(&data).map_err(|_| UNAVAILABLE)?);
+            if current {
+                // Tag with the version observed BEFORE the read. A concurrent commit
+                // therefore invalidates this result on the next request as well.
+                db.snapshot = Some(CachedSnapshot {
+                    seq: end,
+                    version,
+                    bytes: bytes.clone(),
+                });
+            }
+            Ok(bytes)
+        })
+        .await?;
+    Ok(([(header::CONTENT_TYPE, "application/json")], bytes).into_response())
 }
 
 async fn history(State(rx): State<Reader>, Query(page): Query<Page>) -> Api<Json<Vec<Summary>>> {
     let n = page.size()?;
-    rx.read(move |db, end| summaries(db, page.before.unwrap_or(u64::MAX).min(end + 1), n))
+    rx.read(move |db, end| summaries(&db.db, page.before.unwrap_or(u64::MAX).min(end + 1), n))
         .await
         .map(Json)
 }
@@ -456,12 +507,9 @@ pub async fn start(
     let (password, digest) = credentials(root)?;
     let discovery = DiscoveryFile::create(root, &host, &password)?;
     let (tx, latest) = watch::channel(0);
-    let rx = Reader {
-        latest,
-        db: Arc::new(std::sync::Mutex::new(SnapshotReader::open(path, scope)?)),
-    };
+    let rx = Reader::new(latest, SnapshotReader::open(path, scope)?);
     let api = Router::new()
-        .route("/v1/snapshot", get(snapshot))
+        .route("/v1/snapshot", get(snapshot_response))
         .route("/v1/history", get(history))
         .route("/v1/events", get(events))
         .with_state(rx)
@@ -502,6 +550,176 @@ mod tests {
         simulation::{Assumption, Simulation, synthetic},
     };
     use rust_decimal::dec;
+
+    async fn snapshot(state: State<Reader>, point: Query<Point>) -> Api<Json<Value>> {
+        let response = snapshot_response(state, point).await?;
+        let bytes = axum::body::to_bytes(response.into_body(), 1_000_000)
+            .await
+            .map_err(|_| UNAVAILABLE)?;
+        serde_json::from_slice(&bytes)
+            .map(Json)
+            .map_err(|_| UNAVAILABLE)
+    }
+
+    /// Isolated, repeatable HTTP benchmark. No accounts or external requests.
+    #[tokio::test]
+    #[ignore]
+    async fn network_snapshot_benchmark() {
+        let root = scratch();
+        let path = root.join("network.sqlite");
+        let mut store = hype_grid::store::Store::open(&path, "network-perf").unwrap();
+        let mut engine = Simulation::demo(Assumption::Normal);
+        for i in 0..WARMUP {
+            engine.advance(synthetic(i as u64)).unwrap();
+        }
+        let mut candles = Vec::new();
+        for seq in 1..=200 {
+            let i = WARMUP as u64 + seq - 1;
+            let change = engine.advance(synthetic(i)).unwrap().unwrap();
+            let mut frame = Frame::project(&engine, &change, seq, "fixture").unwrap();
+            frame.mode = "live".into();
+            candles.push(frame.bar.clone());
+            if candles.len() > SNAPSHOT_WINDOW {
+                candles.remove(0);
+            }
+            let record = Record {
+                summary: frame.summary.clone(),
+                health: json!({"observedAt": i}),
+                anchor: seq,
+                image: Some(Image {
+                    frame,
+                    candles: candles.clone(),
+                }),
+            };
+            store
+                .commit(
+                    seq - 1,
+                    i as i64,
+                    "fixture",
+                    b"offline-checkpoint",
+                    &serde_json::to_vec(&json!({"archive": record})).unwrap(),
+                )
+                .unwrap();
+        }
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let host = listener.local_addr().unwrap().to_string();
+        let (tx, latest) = watch::channel(200);
+        let rx = Reader::new(latest, SnapshotReader::open(&path, "network-perf").unwrap());
+        let api = Router::new()
+            .route("/v1/snapshot", get(snapshot_response))
+            .with_state(rx);
+        let app = server::routes(api, host.clone(), None);
+        let task = tokio::spawn(async move { axum::serve(listener, app).await });
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        for (label, suffix) in [("latest", ""), ("historical", "?seq=200")] {
+            let url = format!("http://{host}/v1/snapshot{suffix}");
+            let mut samples = Vec::new();
+            let mut bytes = 0;
+            for i in 0..220 {
+                let start = std::time::Instant::now();
+                let response = client.get(&url).send().await.unwrap();
+                assert_eq!(response.status(), StatusCode::OK);
+                let body = response.bytes().await.unwrap();
+                if i >= 20 {
+                    samples.push(start.elapsed().as_secs_f64() * 1000.);
+                    bytes = body.len();
+                }
+            }
+            samples.sort_by(f64::total_cmp);
+            println!(
+                "NETWORK_HTTP path={label} repeat_seq=200 requests={} bytes={} median_ms={:.4} p95_ms={:.4}",
+                samples.len(),
+                bytes,
+                samples[samples.len() / 2],
+                samples[samples.len() * 95 / 100]
+            );
+        }
+        drop(tx);
+        task.abort();
+        let _ = task.await;
+        drop(store);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
+    async fn latest_response_cache_observes_commits_and_external_corruption() {
+        let root = scratch();
+        let path = root.join("cache.sqlite");
+        let mut store = hype_grid::store::Store::open(&path, "cache-test").unwrap();
+        let mut engine = Simulation::demo(Assumption::Normal);
+        for i in 0..WARMUP {
+            engine.advance(synthetic(i as u64)).unwrap();
+        }
+        let (tx, latest) = watch::channel(0);
+        let rx = Reader::new(latest, SnapshotReader::open(&path, "cache-test").unwrap());
+        for seq in 1..=2 {
+            let change = engine
+                .advance(synthetic(WARMUP as u64 + seq - 1))
+                .unwrap()
+                .unwrap();
+            let mut frame = Frame::project(&engine, &change, seq, "fixture").unwrap();
+            frame.mode = "live".into();
+            let record = Record {
+                summary: frame.summary.clone(),
+                health: json!({}),
+                anchor: seq,
+                image: Some(Image {
+                    candles: vec![frame.bar.clone()],
+                    frame,
+                }),
+            };
+            store
+                .commit(
+                    seq - 1,
+                    1,
+                    "fixture",
+                    b"offline-checkpoint",
+                    &serde_json::to_vec(&json!({"archive": record})).unwrap(),
+                )
+                .unwrap();
+            tx.send_replace(seq);
+            for _ in 0..2 {
+                let response = snapshot_response(
+                    State(rx.clone()),
+                    Query(Point {
+                        seq: None,
+                        close: None,
+                    }),
+                )
+                .await
+                .unwrap();
+                assert_eq!(response.headers()[header::CONTENT_TYPE], "application/json");
+                let bytes = axum::body::to_bytes(response.into_body(), 1_000_000)
+                    .await
+                    .unwrap();
+                let value: Value = serde_json::from_slice(&bytes).unwrap();
+                assert_eq!(value["seq"], seq);
+            }
+        }
+        // A different connection changing an old row must invalidate the latest
+        // cached response and fail integrity verification of its timeline.
+        let external = rusqlite::Connection::open(&path).unwrap();
+        external
+            .execute("UPDATE snapshots SET snapshot=x'00' WHERE seq=1", [])
+            .unwrap();
+        assert_eq!(
+            snapshot_response(
+                State(rx.clone()),
+                Query(Point {
+                    seq: None,
+                    close: None
+                })
+            )
+            .await
+            .unwrap_err(),
+            UNAVAILABLE
+        );
+        assert!(rx.db.lock().unwrap().snapshot.is_none());
+        drop(external);
+        drop(rx);
+        drop(store);
+        fs::remove_dir_all(root).unwrap();
+    }
 
     #[tokio::test]
     async fn auth_is_same_origin_and_mandatory() {
@@ -770,15 +988,7 @@ mod tests {
         let path = root.join("history.sqlite");
         let mut store = hype_grid::store::Store::open(&path, "test").unwrap();
         let (tx, latest) = watch::channel(0);
-        let reader = || {
-            Arc::new(std::sync::Mutex::new(
-                SnapshotReader::open(&path, "test").unwrap(),
-            ))
-        };
-        let rx = Reader {
-            latest,
-            db: reader(),
-        };
+        let rx = Reader::new(latest, SnapshotReader::open(&path, "test").unwrap());
         let (stop, shutdown) = oneshot::channel();
         let password = PasswordFile::create(root.join("test.key"), "offline-test").unwrap();
         let discovery = DiscoveryFile::create(&root, "127.0.0.1:1234", &password).unwrap();

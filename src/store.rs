@@ -119,14 +119,18 @@ fn head_hash(at: i64, kind: &str, state: &[u8], snapshot_digest: &[u8]) -> [u8; 
 }
 
 fn head_seq(db: &Connection, scope: &str) -> Result<u64, StoreError> {
-    if db.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))? != VERSION {
+    if db
+        .prepare_cached("PRAGMA user_version")?
+        .query_row([], |r| r.get::<_, i64>(0))?
+        != VERSION
+    {
         return Err(StoreError::Version);
     }
-    let (owner, seq, last): (String, i64, i64) = db.query_row(
-        "SELECT scope, seq, (SELECT coalesce(max(seq), 0) FROM snapshots) FROM head WHERE id=1",
-        [],
-        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-    )?;
+    let (owner, seq, last): (String, i64, i64) = db
+        .prepare_cached(
+            "SELECT scope, seq, (SELECT coalesce(max(seq), 0) FROM snapshots) FROM head WHERE id=1",
+        )?
+        .query_row([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
     if owner != scope {
         return Err(StoreError::Scope);
     }
@@ -138,11 +142,12 @@ fn head_seq(db: &Connection, scope: &str) -> Result<u64, StoreError> {
 
 fn read_head(db: &Connection, scope: &str) -> Result<Option<Record>, StoreError> {
     let seq = head_seq(db, scope)?;
-    let (record, stored, public_digest) = db.query_row(
-        "SELECT h.at, h.kind, h.state, h.digest, coalesce(s.snapshot, x''), s.digest
+    let (record, stored, public_digest) = db
+        .prepare_cached(
+            "SELECT h.at, h.kind, h.state, h.digest, coalesce(s.snapshot, x''), s.digest
          FROM head h LEFT JOIN snapshots s ON s.seq=h.seq WHERE h.id=1",
-        [],
-        |r| {
+        )?
+        .query_row([], |r| {
             Ok((
                 Record {
                     seq,
@@ -154,8 +159,7 @@ fn read_head(db: &Connection, scope: &str) -> Result<Option<Record>, StoreError>
                 r.get::<_, Vec<u8>>(3)?,
                 r.get::<_, Option<Vec<u8>>>(5)?,
             ))
-        },
-    )?;
+        })?;
     let public = snapshot_hash(scope, seq, &record.snapshot);
     if public_digest.as_deref() != (seq != 0).then_some(public.as_slice())
         || stored != head_hash(record.at, &record.kind, &record.state, &public)
@@ -173,7 +177,7 @@ fn scan(
     last: u64,
     mut visit: impl FnMut(u64, Vec<u8>),
 ) -> Result<(), StoreError> {
-    let mut stmt = db.prepare(
+    let mut stmt = db.prepare_cached(
         "SELECT seq, snapshot, digest FROM snapshots WHERE seq BETWEEN ?1 AND ?2 ORDER BY seq",
     )?;
     // Both endpoints are bounded by the SQLite head sequence.
@@ -369,6 +373,16 @@ impl SnapshotReader {
         self.0.snapshot(seq)
     }
 
+    /// Changes when another connection commits. Compare values only on this
+    /// reader, and sample before reading the data associated with a cache entry.
+    pub fn data_version(&self) -> Result<i64, StoreError> {
+        Ok(self
+            .0
+            .db
+            .prepare_cached("PRAGMA data_version")?
+            .query_row([], |r| r.get(0))?)
+    }
+
     pub fn history(&self, before: u64, limit: usize) -> Result<Vec<(u64, Vec<u8>)>, StoreError> {
         self.0.history(before, limit)
     }
@@ -510,6 +524,27 @@ mod tests {
         assert_eq!(b.latest().unwrap().unwrap().state, b"held");
         assert_eq!(b.commit(1, 3, "ack", b"held", b"seen").unwrap(), 2);
         assert_eq!(a.latest().unwrap().unwrap().seq, 2);
+    }
+
+    #[test]
+    fn public_reader_observes_commits_and_external_history_changes() {
+        let dir = Fixture::new();
+        let mut store = dir.open();
+        store.commit(0, 1, "close", b"private", b"first").unwrap();
+        let reader = SnapshotReader::open(&dir.path(), "offline").unwrap();
+        let first = reader.data_version().unwrap();
+        assert_eq!(reader.snapshot(1).unwrap().unwrap(), b"first");
+        assert_eq!(reader.data_version().unwrap(), first);
+        store.commit(1, 2, "close", b"private", b"second").unwrap();
+        let second = reader.data_version().unwrap();
+        assert_ne!(second, first);
+        assert_eq!(reader.snapshot(2).unwrap().unwrap(), b"second");
+        Connection::open(dir.path())
+            .unwrap()
+            .execute_batch("UPDATE snapshots SET snapshot=x'00' WHERE seq=1")
+            .unwrap();
+        assert_ne!(reader.data_version().unwrap(), second);
+        assert!(reader.history(u64::MAX, 2).is_err());
     }
 
     #[test]

@@ -5,10 +5,25 @@ import postcss from 'postcss'
 import ts from 'typescript'
 import { design } from './design.ts'
 import { breakpoint, color, px, style } from './src/tokens.ts'
-import { BAR_MS, PRICE_STEP, aggregateCandles, apiUrl, closeTime, decisionEvent, isOnBook } from './src/model.ts'
+import { BAR_MS, PRICE_STEP, aggregateCandles, apiUrl, closeTime, decisionEvent, isOnBook, number } from './src/model.ts'
 import { fetchCandles } from './src/feed.ts'
 
 const compile = (text, from) => postcss([design]).process(text, { from }).css
+
+test('number formatting preserves rounding, signs, precision and missing values', () => {
+  assert.equal(number(null), '待核账')
+  for (const value of ['', NaN, Infinity, '-Infinity', 'invalid']) assert.equal(number(value), '—')
+  for (const [min, max] of [[0, 6], [3, 3], [2, 8], [0, 12], [2, 2]]) {
+    for (const signed of [false, true]) {
+      for (const value of [0, -0, 1.23456789, -0.000001, 1234567.8905, '0.000000000001']) {
+        assert.equal(number(value, min, max, signed), (+value).toLocaleString('en-US', {
+          minimumFractionDigits: min, maximumFractionDigits: max,
+          signDisplay: signed ? 'exceptZero' : 'auto',
+        }))
+      }
+    }
+  }
+})
 
 function checkModule(name, text) {
   const file = ts.createSourceFile(name, text, ts.ScriptTarget.Latest, true)

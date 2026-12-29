@@ -146,7 +146,7 @@ impl Run {
             }
             (0, engine)
         };
-        let recent = frames(&store, seq + 1, SNAPSHOT_WINDOW)?;
+        let recent = frames(store.history(seq + 1, SNAPSHOT_WINDOW)?)?;
         // Never prepend a later session's warmup to an earlier decision.
         let warm = if paper && seq > 0 { vec![] } else { warm };
         Ok(Self {
@@ -214,10 +214,8 @@ impl Run {
             .ok_or_else(|| "no decisions".into())
     }
 }
-fn frames(store: &Store, before: u64, n: usize) -> Result<Vec<Frame>> {
-    store
-        .history(before, n)?
-        .into_iter()
+fn frames(rows: Vec<(u64, Vec<u8>)>) -> Result<Vec<Frame>> {
+    rows.into_iter()
         .map(|(seq, raw)| {
             let f: Frame = serde_json::from_slice(&raw)?;
             if f.summary.seq != seq {

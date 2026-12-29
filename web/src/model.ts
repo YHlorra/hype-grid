@@ -49,13 +49,22 @@ export type Snapshot = ({ mode: 'live'; monitor: Monitor } | { mode: 'simulation
   timeline: Summary[]; crash: string | null
 }
 
+// Reuse ICU formatters across chart ticks and ledger cells.
+const numberFormats = new Map<string, Intl.NumberFormat>()
+
 export function number(value: string | number | null, min = 0, max = 6, signed = false) {
   if (value === null) return '待核账'
   if (value == null || value === '' || !Number.isFinite(+value)) return '—'
-  return (+value).toLocaleString('en-US', {
-    minimumFractionDigits: min, maximumFractionDigits: max,
-    signDisplay: signed ? 'exceptZero' : 'auto',
-  })
+  const key = `${min}:${max}:${signed}`
+  let formatter = numberFormats.get(key)
+  if (!formatter) {
+    formatter = new Intl.NumberFormat('en-US', {
+      minimumFractionDigits: min, maximumFractionDigits: max,
+      signDisplay: signed ? 'exceptZero' : 'auto',
+    })
+    numberFormats.set(key, formatter)
+  }
+  return formatter.format(+value)
 }
 export const BAR_MINUTES = 30
 export const BAR_MS = BAR_MINUTES * 60_000
