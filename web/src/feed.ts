@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
-import { apiUrl, type Snapshot, type Summary } from './model'
+import { apiUrl, validCandle, type Candle, type Interval, type Snapshot, type Summary } from './model.ts'
 
-type ReadPath = `v1/${'snapshot' | 'history'}${'' | `?${string}`}`
+type ReadPath = `v1/${'snapshot' | 'history' | 'candles'}${'' | `?${string}`}`
 
 async function get<T>(url: ReadPath, signal: AbortSignal): Promise<T> {
   const res = await fetch(apiUrl(url), {
@@ -45,6 +45,15 @@ export async function historyPage(before: number, signal: AbortSignal) {
     throw new Error('历史序号或时间异常')
   }
   return rows
+}
+
+export async function fetchCandles(interval: Interval, signal: AbortSignal): Promise<Candle[]> {
+  const bars = await get<Candle[]>(`v1/candles?interval=${interval}`, signal)
+  if (!Array.isArray(bars) || !bars.length || bars.some((bar, i) => !validCandle(bar, interval)
+    || bar.s !== bars[0]?.s || bar.T <= (bars[i - 1]?.T ?? -Infinity))) {
+    throw new Error('行情时间或价格异常')
+  }
+  return bars
 }
 
 export function useTerminal() {

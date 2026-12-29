@@ -79,6 +79,14 @@ pub fn crash_label(trigger: Trigger) -> String {
 pub fn funds(l: &Ledger, mark: D, available: Option<Available>) -> Value {
     let initial = l.limits();
     let excess = l.excess(mark);
+    let equity = l.cash() + l.hype() * mark;
+    let initial_eq = l.initial_equity_or(mark);
+    let pnl = equity - initial_eq;
+    let pnl_pct = if initial_eq > D::ZERO {
+        pnl / initial_eq * D::from(100)
+    } else {
+        D::ZERO
+    };
     let cost = l
         .lots()
         .iter()
@@ -92,7 +100,8 @@ pub fn funds(l: &Ledger, mark: D, available: Option<Available>) -> Value {
         "lockedHype": available.map(|a| a.locked_hype),
         "base": initial.base, "reserve": initial.reserve,
         "reserved": available.map(|a| (l.reserve() - a.gap).max(D::ZERO)),
-        "gap": available.map(|a| a.gap), "cost": cost, "equity": l.cash() + l.hype() * mark,
+        "gap": available.map(|a| a.gap), "cost": cost, "equity": equity,
+        "initialEquity": initial_eq, "pnlUsdc": pnl, "pnlPct": pnl_pct,
         "excessUsdc": excess, "excessHype": excess / mark,
         "initialHype": l.initial_hype(), "initialCash": initial.cash, "released": l.released()
     })
@@ -146,9 +155,9 @@ pub fn orders(l: &Ledger, live: Option<(u64, &[String])>) -> Vec<Value> {
                 }
                 Phase::Open => {
                     let (open, partial) = if live.is_some() {
-                        ("在簿", "部分成交")
+                        ("挂单中", "部分成交")
                     } else {
-                        ("模拟在簿", "模拟部分成交")
+                        ("模拟挂单中", "模拟部分成交")
                     };
                     (if o.filled > D::ZERO { partial } else { open }, true)
                 }
@@ -336,6 +345,31 @@ mod tests {
     use rust_decimal::dec;
 
     #[test]
+    fn funds_reports_total_pnl_separately_from_excess_over_holding() {
+        let l = Ledger::new(
+            "test-pnl".into(),
+            Limits::simulation(),
+            vec![Lot {
+                source: "opening".into(),
+                time: 1,
+                qty: dec!(2),
+                cost: dec!(160),
+            }],
+        )
+        .unwrap();
+        for mark in [dec!(70), dec!(80), dec!(90)] {
+            let f = funds(&l, mark, None);
+            let value = |name: &str| f[name].as_str().unwrap().parse::<D>().unwrap();
+            let pnl = (mark - dec!(80)) * dec!(3);
+            assert_eq!(value("initialEquity"), dec!(720));
+            assert_eq!(value("pnlUsdc"), pnl);
+            assert_eq!(value("pnlPct"), pnl / dec!(720) * dec!(100));
+            assert_eq!(value("equity"), dec!(480) + dec!(3) * mark);
+            assert_eq!(value("excessUsdc"), D::ZERO);
+        }
+    }
+
+    #[test]
     fn snapshot_keeps_the_latest_decisions_and_only_backfills_the_first_window() {
         let mut engine = Simulation::demo(Assumption::Normal);
         let warmup: Vec<_> = (0..WARMUP as u64).map(synthetic).collect();
@@ -434,7 +468,8 @@ mod tests {
         assert_eq!(orders(&ledger, Some((1, &[])))[0]["onBook"], false);
         ledger.ack(&id, 927364827).unwrap();
         let first = &orders(&ledger, Some((1, &[])))[0];
-        assert_eq!(first["status"], "在簿");
+        assert_eq!(first["status"], "挂单中");
+        assert_eq!(orders(&ledger, None)[0]["status"], "模拟挂单中");
         assert_eq!(first["onBook"], true);
         assert_eq!(orders(&ledger, None)[0]["onBook"], true);
         assert_eq!(

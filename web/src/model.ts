@@ -5,6 +5,7 @@ export function apiUrl(path: `v1/${string}`, page = location.href): string {
 }
 
 export type Side = 'buy' | 'sell'
+export type Interval = '1m' | '30m' | '1h' | '1d'
 export type Candle = {
   t: number; T: number; s: string; i: string; n: number
   o: string; h: string; l: string; c: string; v: string
@@ -33,6 +34,7 @@ export type Snapshot = ({ mode: 'live'; monitor: Monitor } | { mode: 'simulation
   funds: {
     cash: string; freeCash: string | null; hype: string; freeHype: string | null; lockedHype?: string | null; base: string
     reserve: string; reserved: string | null; gap: string | null; cost: string; equity: string
+    initialEquity?: string; pnlUsdc?: string; pnlPct?: string
     excessUsdc: string; excessHype: string; initialHype: string; initialCash: string; released: boolean
   }
   orders: {
@@ -61,10 +63,43 @@ export const PRICE_DIGITS = 3
 export const PRICE_STEP = 10 ** -PRICE_DIGITS
 export const price = (value: string | number) => number(value, PRICE_DIGITS, PRICE_DIGITS)
 
+const widths: Record<Interval, number> = { '1m': 60_000, '30m': BAR_MS, '1h': 3_600_000, '1d': 86_400_000 }
+
+export function validCandle(bar: Candle, interval: Interval): boolean {
+  const width = widths[interval]
+  return !!bar && bar.i === interval && typeof bar.s === 'string' && !!bar.s
+    && Number.isSafeInteger(bar.t) && bar.t >= 0 && bar.t % width === 0
+    && Number.isSafeInteger(bar.T) && bar.T === bar.t + width - 1
+    && Number.isSafeInteger(bar.n) && bar.n >= 0
+    && [bar.o, bar.h, bar.l, bar.c, bar.v].every(v => typeof v === 'string' && +v > 0 && Number.isFinite(+v))
+    && +bar.h >= Math.max(+bar.o, +bar.c) && +bar.l <= Math.min(+bar.o, +bar.c)
+}
+
+export function aggregateCandles(bars: Candle[], interval: '1h' | '1d'): Candle[] {
+  const duration = widths[interval]
+  const groups: Candle[] = []
+  let last = -1
+  for (const bar of bars.filter(b => validCandle(b, '30m')).sort((a, b) => a.t - b.t)) {
+    if (bar.t === last || (groups[0] && bar.s !== groups[0].s)) continue
+    last = bar.t
+    const start = Math.floor(bar.t / duration) * duration
+    const group = groups.at(-1)
+    if (group?.t !== start) groups.push({ ...bar, t: start, T: start + duration - 1, i: interval })
+    else {
+      if (+bar.h > +group.h) group.h = bar.h
+      if (+bar.l < +group.l) group.l = bar.l
+      group.c = bar.c
+      group.v = String(+group.v + +bar.v)
+      group.n += bar.n
+    }
+  }
+  return groups
+}
+
 // Persisted snapshots from before the onBook field only have a localized status.
 export function isOnBook(order: Pick<Snapshot['orders'][number], 'status' | 'onBook'>) {
   return order.onBook === undefined
-    ? /^(?:模拟)?(?:在簿|已挂单|已确认在簿|挂单中|部分成交)$/.test(order.status)
+    ? /^(?:模拟)?(?:挂单中|部分成交|已挂单|(?:已确认)?在簿)$/.test(order.status)
     : order.onBook === true
 }
 export const utc = (ms: number) => new Date(ms).toISOString().slice(0, 16).replace('T', ' ')

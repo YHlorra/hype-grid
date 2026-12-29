@@ -357,7 +357,17 @@ pub(crate) async fn launch(mut args: impl Iterator<Item = String>) -> Result<()>
     };
     let model = run.model(&market)?;
     let monitor = match port {
-        Some(p) => Some(crate::monitor::start(p, &path_db, &scope, headless).await?),
+        Some(p) => Some(
+            crate::monitor::start(
+                p,
+                &path_db,
+                &scope,
+                headless,
+                cfg.network,
+                market.coin.clone(),
+            )
+            .await?,
+        ),
         None => None,
     };
     let (tx, ticks) = mpsc::channel(32);

@@ -220,6 +220,8 @@ pub struct Ledger {
     live: bool,
     cash: D,
     initial_hype: D,
+    #[serde(default)]
+    initial_equity: Option<D>,
     lots: Vec<Lot>,
     orders: BTreeMap<String, Order>,
     fills: BTreeMap<String, Fill>,
@@ -261,6 +263,7 @@ impl Ledger {
             limits,
             live: false,
             initial_hype,
+            initial_equity: None,
             lots,
             orders: BTreeMap::new(),
             fills: BTreeMap::new(),
@@ -297,6 +300,21 @@ impl Ledger {
     }
     pub fn initial_hype(&self) -> D {
         self.initial_hype
+    }
+    pub fn opening_equity(&self, fallback_mark: D) -> D {
+        let qty = self.lots.iter().map(|lot| lot.qty).sum::<D>();
+        let unit = self
+            .lots
+            .iter()
+            .map(|lot| lot.cost)
+            .sum::<D>()
+            .checked_div(qty)
+            .unwrap_or(fallback_mark);
+        self.limits.cash + self.initial_hype * unit
+    }
+    pub fn initial_equity_or(&self, mark: D) -> D {
+        self.initial_equity
+            .unwrap_or_else(|| self.opening_equity(mark))
     }
     pub fn lots(&self) -> &[Lot] {
         &self.lots
@@ -373,6 +391,9 @@ impl Ledger {
                 && matches!(s.reason, Reason::Reclaim | Reason::Range))
         {
             return Err(Risk::Facts);
+        }
+        if self.last_close == 0 && self.initial_equity.is_none() {
+            self.initial_equity = Some(self.opening_equity(s.close));
         }
         self.last_close = s.close_ms;
         self.direction = s.side;
@@ -852,5 +873,82 @@ impl Ledger {
         self.orders.insert(o.id.clone(), o);
         self.fills.insert(key, f);
         Ok(true)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ledger(lots: Vec<Lot>) -> Ledger {
+        Ledger::new("test-opening".into(), Limits::simulation(), lots).unwrap()
+    }
+
+    fn signal() -> Signal {
+        let mut model = crate::signal::Model::new("@107");
+        for i in 0..=crate::WARMUP as u64 {
+            let bar = crate::simulation::synthetic(i);
+            model.push(bar.clone(), bar.close_ms()).unwrap();
+        }
+        model.signal().unwrap().clone()
+    }
+
+    #[test]
+    fn opening_equity_uses_weighted_lot_cost_for_all_initial_inventory() {
+        let l = ledger(vec![
+            Lot {
+                source: "first".into(),
+                time: 1,
+                qty: dec!(1),
+                cost: dec!(50),
+            },
+            Lot {
+                source: "second".into(),
+                time: 2,
+                qty: dec!(3),
+                cost: dec!(270),
+            },
+        ]);
+        assert_eq!(l.opening_equity(dec!(100)), dec!(880));
+        assert_eq!(l.initial_equity_or(dec!(120)), dec!(880));
+        assert_eq!(ledger(vec![]).opening_equity(dec!(100)), dec!(580));
+    }
+
+    #[test]
+    fn first_observation_freezes_equity_and_rejects_duplicate_or_stale_changes() {
+        let mut l = ledger(vec![]);
+        let mut s = signal();
+        s.close = dec!(100);
+        assert_eq!(l.observe(&s, true, false), Ok(true));
+        assert_eq!(l.initial_equity, Some(dec!(580)));
+        s.close = dec!(150);
+        assert_eq!(l.observe(&s, true, false), Ok(false));
+        s.close_ms -= crate::BAR_MS;
+        assert_eq!(l.observe(&s, true, false), Err(Risk::Stale));
+        s.close_ms += crate::BAR_MS * 2;
+        assert_eq!(l.observe(&s, true, false), Ok(true));
+        assert_eq!(l.initial_equity_or(dec!(200)), dec!(580));
+    }
+
+    #[test]
+    fn old_checkpoint_restores_without_freezing_a_new_baseline() {
+        let mut l = ledger(vec![Lot {
+            source: "opening".into(),
+            time: 1,
+            qty: dec!(2),
+            cost: dec!(160),
+        }]);
+        let mut s = signal();
+        l.observe(&s, true, false).unwrap();
+        let mut checkpoint = serde_json::to_value(l).unwrap();
+        checkpoint.as_object_mut().unwrap().remove("initial_equity");
+        let mut restored: Ledger = serde_json::from_value(checkpoint).unwrap();
+        assert_eq!(restored.initial_equity, None);
+        assert_eq!(restored.initial_equity_or(dec!(100)), dec!(720));
+        s.close_ms += crate::BAR_MS;
+        s.close = dec!(150);
+        restored.observe(&s, true, false).unwrap();
+        assert_eq!(restored.initial_equity, None);
+        assert_eq!(restored.initial_equity_or(dec!(200)), dec!(720));
     }
 }

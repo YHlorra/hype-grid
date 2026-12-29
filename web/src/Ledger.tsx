@@ -68,7 +68,7 @@ export function Ledger({ data, select, pinned }: Props & { pinned: boolean }) {
       <table className="open-orders">
         <thead><tr>
           <th>方向</th><th>价格 / USDC</th><th>数量 / HYPE</th>
-          <th className="order-notional">名义额 / USDC</th><th className="order-distance">距收盘</th>
+          <th className="order-notional">名义额 / USDC</th><th className="order-distance">距现价</th>
           <th className="order-source">来源</th><th>状态</th><th className="order-id">{idLabel}</th>
         </tr></thead>
         <tbody>{data.orders.map(order => {
@@ -84,11 +84,11 @@ export function Ledger({ data, select, pinned }: Props & { pinned: boolean }) {
               <td className="order-distance">{Number.isFinite(distance) ? `${number(distance, 2, 2, true)}%` : '—'}</td>
               <td className="order-source">{order.purpose ?? order.source}</td>
               <td><button className="id-reveal" aria-expanded={expanded} title={expanded ? '收起详情' : '展开详情'}
-                onClick={() => setDetail(expanded ? '' : key)}>{order.status}<span aria-hidden="true"> {expanded ? '▴' : '▾'}</span></button></td>
+                onClick={() => setDetail(expanded ? '' : key)}>{order.status.replace(/^(模拟)?(?:已确认)?在簿$/, '$1挂单中')}<span aria-hidden="true"> {expanded ? '▴' : '▾'}</span></button></td>
               <td className="order-id" title={order.id}>{order.id}</td>
             </tr>
             {expanded && <tr className="id-detail"><td colSpan={8}>
-              <div>挂单时间 {utc(order.created)} UTC · 距收盘 {validClose ? `${price(Math.abs(+order.price - close))} USDC` : '—'}</div>
+              <div>挂单时间 {utc(order.created)} UTC · 距现价 {validClose ? `${price(Math.abs(+order.price - close))} USDC` : '—'}</div>
               {order.side === 'sell' && (a ? <div className="fifo">
                 <strong>FIFO 分配 {a.qty} HYPE · 最低卖价 {price(a.minPrice)} USDC</strong>
                 {data.monitor && <div>其中手续费预留 {a.feeReserve} HYPE</div>}

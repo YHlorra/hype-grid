@@ -218,16 +218,29 @@ impl Archive {
             pending,
             run.withdrawals.len()
         );
-        let next =
-            if intent != Intent::Running || run.alarm.is_some() || !run.withdrawals.is_empty() {
-                "以交易所终态为准，未确认撤销的订单仍可能成交"
-            } else if available.is_none() || pending != 0 {
-                "等待订单、成交与账户余额核对"
-            } else if ledger.halted() {
-                "等待完整小时线、盘口恢复和核账通过"
-            } else {
-                "执行前仍须检查授权、盘口、方向保护与资金限制"
-            };
+        let next = if intent == Intent::Paused {
+            "已手动暂停，不新增挂单".into()
+        } else if intent == Intent::Stopped {
+            "已停止运行，请以交易所终态为准".into()
+        } else if !run.withdrawals.is_empty() {
+            "等待撤单确认，以交易所终态为准".into()
+        } else if run.alarm.is_some() {
+            "等待告警解除与账户核平".into()
+        } else if ledger.halted() {
+            "等待完整小时线、盘口恢复与核账通过".into()
+        } else if signal.side != 0 {
+            format!(
+                "慢趋势平静后，连续 2 次收回 {:.3} 内恢复（已收回 {} 次）",
+                signal.edge, signal.safe
+            )
+        } else {
+            format!(
+                "整点中心越过 {:.3} – {:.3} 或步距变动 ≥ {}% 触发调网",
+                signal.center * (1. - signal.step),
+                signal.center * (1. + signal.step),
+                hype_grid::signal::STEP_RESET * 100.
+            )
+        };
         let mut summary = Summary::new(0, signal, ledger, reason);
         summary.status = Some(status.into());
         let network = match run.authority.binding().network() {
@@ -247,7 +260,7 @@ impl Archive {
             signal: signal.clone(),
             bar: bar.clone(),
             status: status.into(),
-            next: next.into(),
+            next,
             market: format!("{} · {network}", signal.market),
             funds: view::funds(ledger, signal.close, available),
             orders: view::orders(ledger, Some((0, &run.withdrawals))),
@@ -420,7 +433,14 @@ fn password_digest(password: &str) -> Result<[u8; 32]> {
     Ok(Sha256::digest(request.headers()[header::AUTHORIZATION].as_bytes()).into())
 }
 
-pub async fn start(port: u16, path: &Path, scope: &str, silent: bool) -> Result<Monitor> {
+pub async fn start(
+    port: u16,
+    path: &Path,
+    scope: &str,
+    silent: bool,
+    network: Network,
+    coin: String,
+) -> Result<Monitor> {
     if !silent
         && (!io::stdin().is_terminal()
             || !io::stderr().is_terminal()
@@ -444,7 +464,8 @@ pub async fn start(port: u16, path: &Path, scope: &str, silent: bool) -> Result<
         .route("/v1/snapshot", get(snapshot))
         .route("/v1/history", get(history))
         .route("/v1/events", get(events))
-        .with_state(rx);
+        .with_state(rx)
+        .merge(server::candle_routes(Some((network, coin)))?);
     let app = server::routes(api, host.clone(), Some(digest));
     let (stop, shutdown) = oneshot::channel();
     if !silent {
@@ -582,7 +603,9 @@ mod tests {
                 &bytes,
             )
             .unwrap();
-        let monitor = start(0, &path, "test", true).await.unwrap();
+        let monitor = start(0, &path, "test", true, Network::Mainnet, "@107".into())
+            .await
+            .unwrap();
         monitor.committed(1);
         let discovery = root.join("monitor.json");
         let info: Value = serde_json::from_slice(&fs::read(&discovery).unwrap()).unwrap();
@@ -612,6 +635,24 @@ mod tests {
         let snapshot: Value = response.json().await.unwrap();
         assert_eq!(snapshot["seq"], 1);
         assert_eq!(snapshot["mode"], "live");
+        let candles = format!(
+            "http://{}/v1/candles?interval=5m",
+            info["host"].as_str().unwrap()
+        );
+        assert_eq!(
+            client.get(&candles).send().await.unwrap().status(),
+            StatusCode::UNAUTHORIZED
+        );
+        assert_eq!(
+            client
+                .get(&candles)
+                .basic_auth("grid", Some(&password))
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::BAD_REQUEST
+        );
         assert_eq!(
             client
                 .post(&url)
@@ -844,6 +885,7 @@ mod tests {
         let Json(data) = read(None).await.unwrap();
         assert_eq!(data["mode"], "live");
         assert_eq!(data["monitor"]["withdrawals"], 1);
+        assert_eq!(data["next"], "等待撤单确认，以交易所终态为准");
         assert_eq!(data["orders"][0]["status"], "待撤 · 未确认");
         assert_eq!(data["orders"][0]["onBook"], false);
         assert_eq!(data["fills"].as_array().unwrap().len(), 1);

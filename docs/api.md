@@ -36,6 +36,7 @@ python examples/workbench/client.py 50178
 |---|---|
 | `/v1/snapshot` | 最新快照。加 `?seq=48` 精确回看第 48 次提交 |
 | `/v1/history?before=11&limit=3` | 小于 11 的最近三条摘要，按序号升序返回。省略 `before` 从最新一页开始。`limit` 默认 100，允许 1 至 200。下一页用首条 `seq` 作 `before` |
+| `/v1/candles?interval=1m\|30m\|1h\|1d` | `paper` 与实盘读取当前市场最近最多 160 根闭合线，忽略尚未闭合的尾线，格式同快照 `candles`。`interval` 只接受所列四种值，`1m` 缓存 15 秒，其余缓存 60 秒。模拟与回放直接返回 404，上游异常返回 503 |
 | `/v1/events` | SSE 消息 `data: {"seq":48}`。首次连接和序号变化时重新取快照，跳号时用历史接口补查。`paper` 断线或恢复可在同一序号更新 |
 | `/v1/snapshot?close=T&seq=N` | 实盘专用。读取 `seq ≤ N` 且 `signal.closeMs` 等于 `T` 的首张快照。省略 `seq` 查到最新提交 |
 
@@ -44,5 +45,6 @@ python examples/workbench/client.py 50178
 - `mode` 为 `simulation`、`paper` 或 `live`。模拟序号对应决策，实盘序号对应数据库提交，同一收盘可有多次核账。推送连接正常不代表行情或账户已核实。
 - 时间为 UTC 毫秒。`candles` 中的 `t` 是起点，`T` 是末毫秒，闭合时刻为 `T + 1`。`signal.closeMs` 是最新收盘。恰在边界的实盘成交归入下一根，模拟按收盘结算。
 - 金额、数量和成交价是十进制字符串，指标如 `signal.step` 是数字。`funds` 中可用量、占用、预留或缺口为 `null` 时表示未知。持币扣除底仓和卖单占用后，实盘还受账户可用余额限制。
-- `orders[].onBook` 表示已确认在簿，部分成交的剩余挂单也算。待撤、待核实或已收到全成交回执但未核齐逐笔成交时，均不画在簿线，仍保留资金占用。旧快照可能缺少此字段。实盘 `id` 只在当前快照有效，跨快照用 `key`。卖单 `allocation` 列出批次 `lots`、手续费预留 `feeReserve` 和最低卖价 `minPrice`。缺失明细时不能用全账户均价代替。
+- `funds.initialEquity` 为起始权益，`pnlUsdc` 为总权益减起始权益，`pnlPct` 为总盈亏占起始权益的百分比。旧快照可能缺少这些字段。
+- `orders[].onBook` 表示已确认挂单中，部分成交的剩余挂单也算。待撤、待核实或已收到全成交回执但未核齐逐笔成交时，均不画当前挂单线，仍保留资金占用。旧快照可能缺少此字段。实盘 `id` 只在当前快照有效，跨快照用 `key`。卖单 `allocation` 列出批次 `lots`、手续费预留 `feeReserve` 和最低卖价 `minPrice`。缺失明细时不能用全账户均价代替。
 - `monitor.observedAt` 是实盘观测时间，`lastSync` 是上次核账时间。实盘每张快照最多带 160 根闭合线、160 笔成交和 160 条状态。更早的快照可跨重启读取。首个信号前的摘要、未记录的盘中变化没有对应图表。

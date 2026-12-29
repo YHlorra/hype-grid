@@ -89,6 +89,43 @@ def check_zoom(page, box, settle):
         layer.click()
 
 
+def check_timeframes(page, settle):
+    """Local and pinned views switch the existing canvas without requesting a decision."""
+    buttons = page.locator('.intervals button')
+    assert buttons.all_text_contents() == ['1m', '30m', '1h', '1d']
+    assert buttons.first.is_disabled() and buttons.first.get_attribute('title') == '离线模拟或历史回看不支持 1m'
+    assert buttons.nth(1).get_attribute('aria-pressed') == 'true'
+    canvas = page.locator('.canvas canvas').first.element_handle()
+    reads = []
+
+    def track(request):
+        if '/v1/candles' in request.url or '/v1/snapshot?' in request.url:
+            reads.append(request.url)
+
+    page.on('request', track)
+    counts = {}
+    for interval in ['1h', '1d', '30m']:
+        page.get_by_role('button', name=interval, exact=True).click()
+        settle()
+        assert page.locator('.intervals [aria-pressed=true]').inner_text() == interval
+        assert page.locator('.tools .events').is_disabled() == (interval != '30m')
+        assert page.locator('.readout b').count() == 5
+        assert canvas.evaluate('c => c.isConnected && c.width > 0 && c.height > 0')
+        assert page.evaluate("""() => document.documentElement.scrollWidth <= innerWidth &&
+          [...document.querySelectorAll('.tools,.layers,.performance,.excess,.readout,.plot')]
+            .every(el => el.scrollWidth <= el.clientWidth)""")
+        counts[interval] = candle_span(page)['bars']
+        if interval != '30m':
+            assert '合成' in page.locator('.credit span').text_content()
+            box = page.locator('.canvas').bounding_box()
+            page.mouse.click(box['x'] + box['width'] * .35, box['y'] + box['height'] * .45)
+            settle()
+    page.remove_listener('request', track)
+    assert not reads, reads
+    assert 0 < counts['1d'] < min(counts['30m'], counts['1h']), counts
+    print('local timeframes', page.viewport_size['width'], counts)
+
+
 def monitor_controls(page, base):
     """Exercise the live-only UI with simulation snapshots, never a live endpoint."""
     from urllib.parse import parse_qs, urlsplit
@@ -118,13 +155,45 @@ def monitor_controls(page, base):
             intent='paused', pending=0, withdrawals=0, alarm=None, window=5))
         snap['funds'].update(freeCash=None, freeHype=None, lockedHype=None, reserved=None, gap=None)
         snap['orders'] = [dict(id='forming', side='buy', price='50', qty='0.24',
-                               status='在簿', onBook=True, created=created)]
+                               status='挂单中', onBook=True, created=created)]
+        for key in ['initialEquity', 'pnlUsdc', 'pnlPct']:
+            snap['funds'].pop(key, None)
         route.fulfill(json=snap)
 
+    intervals = []
+
+    def candles(route):
+        interval = parse_qs(urlsplit(route.request.url).query)['interval'][0]
+        assert route.request.method == 'GET'
+        intervals.append(interval)
+        if len(intervals) > 1:
+            return route.fulfill(status=503)
+        rows = page.request.get(base + 'v1/snapshot').json()['candles']
+        start = rows[-1]['T'] + 1 - len(rows) * 60_000
+        route.fulfill(json=[dict(bar, i='1m', t=start + i * 60_000, T=start + (i+1) * 60_000 - 1)
+                            for i, bar in enumerate(rows)])
+
+    page.route(base+'v1/candles*', candles)
     page.route(base+'v1/snapshot*', fixture)
     page.goto(base)
     page.get_by_text('正在核对交易所账户，可用余额将在本轮对账后刷新').wait_for()
-    assert page.locator('.funds dd').all_text_contents().count('待核账') == 5
+    # Unknown cash and inventory stay explicit. Reserved funds and unknown gaps have no row.
+    assert page.locator('.funds dd').all_text_contents().count('待核账') == 3
+    assert not any(label in page.locator('.funds').inner_text() for label in ['已预留', '资金缺口'])
+    assert page.locator('.pnl .pill').inner_text() == '—'
+    minute = page.get_by_role('button', name='1m', exact=True)
+    minute.click()
+    page.locator('.readout span').first.filter(has_text='开盘').wait_for()
+    box = page.locator('.canvas').bounding_box()
+    page.mouse.click(box['x']+box['width']*.5, box['y']+box['height']*.45)
+    for interval in ['1h', '1d']:
+        page.get_by_role('button', name=interval, exact=True).click()
+        page.locator('.credit span').filter(has_text='合成').wait_for()
+        assert page.locator('.readout b').count() == 5
+    minute.click()
+    page.get_by_text('1m 暂不可用').wait_for()
+    assert intervals == ['1m', '1h', '1d', '1m'] and not clicks
+    page.get_by_role('button', name='30m', exact=True).click()
     # Probe the same row across the plot, clear of the right-hand label on narrow charts.
     page.wait_for_function("""() => {
       const plot = document.querySelector('.canvas')
@@ -151,6 +220,7 @@ def monitor_controls(page, base):
     assert ids() == older and page.locator('.jump input').input_value() == '40'
     page.locator('.jump button').click()
     page.get_by_text(re.compile('历史快照 #40 ·')).wait_for()
+    assert minute.is_disabled()
     assert ids() == [40,39,38,37,36]
     page.locator('.jump input').fill('999999')
     page.locator('.jump button').click()
@@ -173,6 +243,9 @@ def exercise(page, base, output, proc):
     assert req.post(base + 'v1/snapshot').status == 405
     assert req.get(base + 'v1/snapshot', headers={'Origin': 'https://example.invalid'}).status == 403
     assert req.get(base + 'v1/history?limit=201').status == 400
+    assert req.get(base + 'v1/candles?interval=5m').status == 400
+    assert req.get(base + 'v1/candles?interval=1m').status == 404
+    assert req.post(base + 'v1/candles?interval=1m').status == 405
     assert req.get(base + 'v1/snapshot?seq=100000000').status == 404
     old = req.get(base + 'v1/snapshot?seq=10').json()
     assert old['seq'] == 10 and len(old['timeline']) == 10
@@ -222,6 +295,9 @@ def exercise(page, base, output, proc):
     def seq():
         return int(page.locator('.ledger-seq').inner_text().split('#')[-1])
     capture('terminal')
+    assert page.locator('.layers button').all_text_contents() == ['当前挂单', '网格区间', '持仓均价', '成交标记']
+    assert 'USDC (' in page.locator('.pnl .pill').inner_text() and '跑赢死拿' in page.locator('.excess').inner_text()
+    assert '资金缺口' not in page.locator('.funds').inner_text()
     initial = seq()
     box=page.locator('.canvas').bounding_box()
     x,y = box['x']+box['width']*.70,box['y']+box['height']*.45
@@ -241,6 +317,7 @@ def exercise(page, base, output, proc):
     pinned=seq()
     assert pinned < initial
     capture('history')
+    check_timeframes(page, settle)
     page.wait_for_function('n=>Number(document.querySelector(".banner").textContent.match(/最新 #(\\d+)/)[1])>n',arg=initial,timeout=9000)
     assert seq()==pinned
     page.locator('.follow').click()
@@ -282,8 +359,10 @@ def exercise(page, base, output, proc):
     page.goto(base+'embed')
     page.locator('main.embed .canvas canvas').first.wait_for()
     page.set_viewport_size({'width':720,'height':900})
+    check_timeframes(page, settle)
     capture('embed',True)
     page.set_viewport_size({'width':390,'height':844})
+    check_timeframes(page, settle)
     capture('narrow',True)
     page.locator('.open-orders tr:has(td.sell) .id-reveal').first.click()
     page.locator('.id-detail').wait_for()

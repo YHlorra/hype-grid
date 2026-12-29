@@ -5,7 +5,8 @@ import postcss from 'postcss'
 import ts from 'typescript'
 import { design } from './design.ts'
 import { breakpoint, color, px, style } from './src/tokens.ts'
-import { BAR_MS, PRICE_STEP, apiUrl, closeTime, decisionEvent, isOnBook } from './src/model.ts'
+import { BAR_MS, PRICE_STEP, aggregateCandles, apiUrl, closeTime, decisionEvent, isOnBook } from './src/model.ts'
+import { fetchCandles } from './src/feed.ts'
 
 const compile = (text, from) => postcss([design]).process(text, { from }).css
 
@@ -94,7 +95,7 @@ test('API reads preserve proxy prefixes and normalize embed routes', () => {
     ['/proxy/hype-grid/ui/embed', '/proxy/hype-grid/ui/'],
     ['/proxy/hype-grid/ui/embed/', '/proxy/hype-grid/ui/'],
   ]) {
-    for (const path of ['v1/snapshot', 'v1/snapshot?seq=7', 'v1/history?before=8', 'v1/events']) {
+    for (const path of ['v1/snapshot', 'v1/snapshot?seq=7', 'v1/history?before=8', 'v1/candles?interval=1m', 'v1/events']) {
       assert.equal(apiUrl(path, `https://example.invalid${page}?key=example#view`), `https://example.invalid${prefix}${path}`)
     }
   }
@@ -121,8 +122,65 @@ test('live fills at the close enter the next candle, simulated fills settle at t
 test('book membership survives label changes and old snapshots fail closed on unknown states', () => {
   assert.ok(isOnBook({ onBook: true, status: 'renamed' }))
   assert.ok(!isOnBook({ onBook: false, status: '在簿' }))
-  for (const status of ['模拟在簿', '在簿', '模拟部分成交', '部分成交']) assert.ok(isOnBook({ status }))
+  for (const status of ['挂单中', '模拟挂单中', '模拟在簿', '在簿', '已挂单', '已确认在簿', '模拟部分成交', '部分成交']) assert.ok(isOnBook({ status }))
   for (const status of ['待发', '待核实', '撤单中', '待撤 · 未确认', '?']) assert.ok(!isOnBook({ status }))
+})
+
+const candle = (t, changes = {}) => ({
+  t, T: t + BAR_MS - 1, i: '30m', s: '@107', n: 2,
+  o: '10', h: '12', l: '9', c: '11', v: '3', ...changes,
+})
+
+test('hour and day candles group sorted closed bars at UTC boundaries', () => {
+  const hour = 3_600_000, day = 86_400_000
+  const bars = [candle(day), candle(day - BAR_MS, { o: '11', h: '14', l: '10', c: '13', v: '4', n: 3 }), candle(day - hour)]
+  const expected = { t: day - hour, T: day - 1, i: '1h', s: '@107', n: 5, o: '10', h: '14', l: '9', c: '13', v: '7' }
+  assert.deepEqual(aggregateCandles(bars, '1h'), [expected, { ...bars[0], i: '1h', T: day + hour - 1 }])
+  assert.deepEqual(aggregateCandles(bars, '1d'), [
+    { ...expected, t: 0, T: day - 1, i: '1d' },
+    { ...bars[0], i: '1d', T: day * 2 - 1 },
+  ])
+  assert.equal(bars[0].i, '30m', 'aggregation must preserve source snapshots')
+  assert.deepEqual(aggregateCandles([candle(0), candle(0), candle(BAR_MS, { s: 'other' })], '1h'),
+    [{ ...candle(0), i: '1h', T: hour - 1 }])
+  assert.deepEqual(aggregateCandles([], '1d'), [])
+  for (const changes of [{ v: '0' }, { h: '9' }, { l: '12' }, { T: BAR_MS }, { i: '1m' }, { t: 1 }, { n: -1 }]) {
+    assert.deepEqual(aggregateCandles([candle(0, changes)], '1h'), [])
+  }
+})
+
+test('candle reads use the same-origin GET path and reject malformed or unordered candles', async () => {
+  const source = readFileSync(new URL('./src/feed.ts', import.meta.url), 'utf8')
+  const file = ts.createSourceFile('feed.ts', source, ts.ScriptTarget.Latest, true)
+  const readPath = file.statements.find(node => ts.isTypeAliasDeclaration(node) && node.name.text === 'ReadPath')
+  assert.ok(readPath.type.getText().includes("'candles'"))
+  const originalFetch = globalThis.fetch
+  const originalLocation = globalThis.location
+  let payload = [candle(0)]
+  globalThis.location = { href: 'https://example.invalid/proxy/ui/embed' }
+  globalThis.fetch = async (url, init) => {
+    assert.equal(url, 'https://example.invalid/proxy/ui/v1/candles?interval=30m')
+    assert.equal(init.mode, 'same-origin')
+    assert.equal(init.redirect, 'error')
+    assert.equal(init.method, undefined)
+    assert.equal(init.body, undefined)
+    return { ok: true, status: 200, json: async () => payload }
+  }
+  try {
+    const signal = new AbortController().signal
+    assert.deepEqual(await fetchCandles('30m', signal), payload)
+    for (const invalid of [null, {}, [], [null], [candle(0, { i: '1h' })], [candle(0, { v: '0' })],
+      [candle(0), candle(BAR_MS, { s: 'other' })], [candle(0, { v: true })], [candle(1)],
+      [candle(0, { h: '9' })], [candle(0, { l: '12' })], [candle(0, { T: -1 })],
+      [candle(0, { c: 'Infinity' })], [candle(BAR_MS), candle(0)], [candle(0), candle(0)]]) {
+      payload = invalid
+      await assert.rejects(fetchCandles('30m', signal), /行情时间或价格异常/)
+    }
+  } finally {
+    globalThis.fetch = originalFetch
+    if (originalLocation === undefined) delete globalThis.location
+    else globalThis.location = originalLocation
+  }
 })
 
 test('circuit and release events remain visible when a grid rebuild coincides', () => {

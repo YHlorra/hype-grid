@@ -19,7 +19,7 @@ function BookCounts({ book }: Pick<SnapshotProps, 'book'>) {
 }
 
 function Market({ data, book, history }: SnapshotProps & { history: boolean }) {
-  const { signal: s, monitor, funds } = data
+  const { signal: s, monitor } = data
   const last = data.candles.at(-1)
   const change = last && last.T + 1 === s.closeMs ? (+last.c / +last.o - 1) * 100 : undefined
   const low = s.bids.at(-1), high = s.asks.at(-1)
@@ -32,14 +32,13 @@ function Market({ data, book, history }: SnapshotProps & { history: boolean }) {
     <div className="range"><small>网格区间</small>
       <b>{validLevel(low) && validLevel(high) ? `${price(low)} – ${price(high)}` : '—'}</b>
     </div>
-    <div className="center"><small>{s.established ? '网格中心' : '候选中心'} / 步距</small>
+    <div className="center" title="步距相对网格中心计算"><small>{s.established ? '网格中心' : '候选中心'} / 步距</small>
       <b>{price(s.center)} / {number(s.step * 100, 2, 2)}%</b>
     </div>
-    <div className="book"><small>在簿挂单{data.crash && <span className="warning"> · 熔断禁买</span>}</small>
+    <div className="book"><small>当前挂单{data.crash && <span className="warning"> · 熔断禁买</span>}</small>
       <b><BookCounts book={book} /></b>
     </div>
     <div className="indicator"><small>ATR / ER</small><b>{number(s.atrPct, 2, 2)}% / {number(s.er, 2, 2)}</b></div>
-    <div className="relative"><small>相对静置 · HYPE</small><b className={tone(+funds.excessHype)}>{number(funds.excessHype, 4, 4, true)}</b></div>
     <div className="stamp"><small>{history ? `历史回看 #${data.seq}` : monitor ? '快照时间' : '决策收盘'} · UTC</small>
       <b>{monitor ? utcSeconds(monitor.observedAt) : utc(s.closeMs)}</b>
     </div>
@@ -49,6 +48,8 @@ function Market({ data, book, history }: SnapshotProps & { history: boolean }) {
 function Position({ data, book }: SnapshotProps) {
   const { funds: f, signal: s, monitor: m } = data
   const gap = f.gap != null && +f.gap > 0
+  const { pnlUsdc, pnlPct } = f
+  const hasPnl = pnlUsdc && pnlPct && Number.isFinite(+pnlUsdc) && Number.isFinite(+pnlPct)
   const warning = s.side || data.crash || gap || data.status === '行情断线'
     || (m && (m.alarm || m.withdrawals || m.pending || m.intent !== 'running'))
   const reserve = f.released ? '已释放' : f.gap == null ? '待核账' : gap ? '缺口' : '保留中'
@@ -63,11 +64,27 @@ function Position({ data, book }: SnapshotProps) {
     if (!validLevel(value)) return '—'
     const active = book.some(o => o.side === side && Math.abs(+o.price - +value) < PRICE_STEP / 2)
     return active
-      ? <span className={`pill ${side}`}><i role="img" aria-label="在簿" />{price(value)}</span>
+      ? <span className={`pill ${side}`}><i role="img" aria-label="挂单中" />{price(value)}</span>
       : price(value)
   }
 
   return <aside>
+    <section className="performance">
+      <div>
+        <h2 title="按收盘价估值">总权益 <small>USDC</small></h2>
+        <div className="equity" title={f.equity}>{number(f.equity, 2, 2)}</div>
+      </div>
+      <div className="pnl">
+        <small title={f.initialEquity && `初始权益 ${number(f.initialEquity, 2, 2)} USDC`}>总盈亏</small>
+        {hasPnl ? <span className={`pill ${tone(+pnlUsdc)}`}>
+          {number(pnlUsdc, 2, 2, true)} USDC ({number(pnlPct, 2, 2, true)}%)
+        </span> : <span className="pill" title="此快照未记录总盈亏">—</span>}
+      </div>
+      <div className="excess" title="与保持初始持仓不交易相比">
+        <small>跑赢死拿</small>
+        <span className={tone(+f.excessUsdc)}>{number(f.excessUsdc, 2, 2, true)} USDC · {number(f.excessHype, 4, 4, true)} HYPE</span>
+      </div>
+    </section>
     <section className="decision">
       <h2>{m ? '执行状态' : '策略决策'}<span className={`pill ${warning ? 'warning' : m?.verified ? 'buy' : 'accent'}`}>{data.status}</span></h2>
       <p>{reason}</p>
@@ -75,7 +92,7 @@ function Position({ data, book }: SnapshotProps) {
       {m && <dl className="facts">
         <div><dt>账户核账</dt><dd className={m.verified ? 'buy' : 'accent'}>{m.verified ? '已核实' : '待核账'}</dd></div>
         <div><dt>上次核账</dt><dd title={sync && `${sync} UTC`}>{syncLabel ? `${syncLabel} UTC` : '暂无'}</dd></div>
-        <div><dt>在簿</dt><dd><BookCounts book={book} /></dd></div>
+        <div><dt>挂单</dt><dd><BookCounts book={book} /></dd></div>
         <div><dt>未决 / 待撤</dt><dd className={m.pending || m.withdrawals ? 'warning' : ''}>{m.pending} / {m.withdrawals}</dd></div>
       </dl>}
       {m && !m.verified && <p className="baseline">正在核对交易所账户，可用余额将在本轮对账后刷新</p>}
@@ -83,23 +100,13 @@ function Position({ data, book }: SnapshotProps) {
       {!!s.side && <p className="warning">{guard(s)}{s.edge > 0 && ` · 边界 ${price(s.edge)}`}</p>}
     </section>
     <section className="funds">
-      <div className="performance">
-        <div>
-          <h2 title="按收盘价估值">总权益 <small>USDC</small></h2>
-          <div className="equity" title={f.equity}>{number(f.equity, 2, 2)}</div>
-        </div>
-        <div className="excess"><small>相对静置超额</small>
-          <span className={`pill ${tone(+f.excessUsdc)}`}>{number(f.excessUsdc, 2, 2, true)} USDC · {number(f.excessHype, 4, 4, true)} HYPE</span>
-        </div>
-      </div>
       <h3>USDC 资金</h3>
       <dl>
         <div><dt>现金余额</dt><dd title={f.cash}>{number(f.cash, 2, 8)}</dd></div>
         <div><dt>可用现金</dt><dd title={f.freeCash ?? undefined}>{number(f.freeCash, 2, 8)}</dd></div>
         <div><dt>深跌专款 <span className={`pill ${f.released || gap ? 'warning' : 'accent'}`}>{reserve}</span></dt>
           <dd title="专款目标">{number(f.reserve, 2)}</dd></div>
-        <div><dt>已预留</dt><dd>{number(f.reserved, 2)}</dd></div>
-        <div className={gap ? 'warning' : ''}><dt>资金缺口</dt><dd>{number(f.gap, 2)}</dd></div>
+        {gap && <div className="warning"><dt>资金缺口</dt><dd>{number(f.gap, 2)}</dd></div>}
       </dl>
       <h3>HYPE 仓位</h3>
       <dl>
@@ -108,11 +115,9 @@ function Position({ data, book }: SnapshotProps) {
         </div>)}
         <div><dt>持仓成本</dt><dd title={f.cost}>{+f.cost > 0 ? price(f.cost) : '—'} <small>USDC</small></dd></div>
       </dl>
-      <p className="baseline">起始 {number(f.initialHype)} HYPE + {number(f.initialCash)} USDC</p>
-      {m && <p className="baseline">仅计策略账本。可用量取策略和账户限制中的较小值。</p>}
     </section>
     <section className="ladder">
-      <h2>四档网格参考梯<small><i aria-hidden="true" />在簿 · USDC</small></h2>
+      <h2>四档网格参考梯<small><i aria-hidden="true" />挂单中 · USDC</small></h2>
       <table>
         <thead><tr><th>买侧参考</th><th>档</th><th>卖侧参考</th></tr></thead>
         <tbody>{[0, 1, 2, 3].map(i => <tr key={i}>
@@ -147,7 +152,7 @@ function Terminal() {
         {notice && !looking && <button onClick={dismiss}>关闭</button>}
       </div>}
       <div className="workspace">
-        <Chart data={data} onPick={time => select({ time })} />
+        <Chart data={data} pinned={history} onPick={time => select({ time })} />
         <Position data={data} book={book} />
         <Ledger data={data} select={select} pinned={history} />
       </div>
