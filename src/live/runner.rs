@@ -318,11 +318,9 @@ pub(crate) async fn launch(mut args: impl Iterator<Item = String>) -> Result<()>
     driver.save("start")?;
     let previous = driver.run.ledger.last_close();
     let elapsed = clock.now_ms()? / BAR_MS - previous / BAR_MS;
-    if previous > 0 && elapsed > 144 {
-        let count = hype_grid::WARMUP + 1 + usize::try_from(elapsed)?;
-        if count < 5000
-            && let Ok(bars) = venue.candles(&market, count, &clock).await
-        {
+    if previous > 0 && elapsed > hype_grid::MAX_CHECKPOINT_AGE_MS / BAR_MS {
+        let count = hype_grid::CHECKPOINT_BARS + usize::try_from(elapsed)?;
+        if let Ok(bars) = venue.candles(&market, count, &clock).await {
             driver.tick(Tick::Sync(bars, clock.bounds_ms()?.1))?;
         } else {
             driver.inhibit("history_conflict_or_gap", true)?;

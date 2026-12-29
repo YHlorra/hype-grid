@@ -2,7 +2,7 @@
 use crate::{
     Result,
     server::{self, Page},
-    view::{self, Frame, Summary},
+    view::{self, Frame, SNAPSHOT_WINDOW, Summary},
 };
 use axum::{
     Json, Router,
@@ -29,7 +29,6 @@ use std::{
 use tokio::sync::{oneshot, watch};
 use tokio_stream::{StreamExt, wrappers::WatchStream};
 
-const WINDOW: usize = 160;
 #[derive(Serialize, Deserialize)]
 struct Image {
     frame: Frame,
@@ -128,7 +127,7 @@ impl Archive {
         let candles = model
             .history()
             .iter()
-            .skip(model.history().len().saturating_sub(WINDOW))
+            .skip(model.history().len().saturating_sub(SNAPSHOT_WINDOW))
             .cloned()
             .collect();
         let ledger = &run.ledger;
@@ -204,7 +203,7 @@ impl Archive {
         let mut fills = BTreeMap::new();
         for f in ledger.fills().filter(|f| f.time <= now) {
             fills.insert((f.time, f.oid, f.tid), f);
-            if fills.len() > WINDOW {
+            if fills.len() > SNAPSHOT_WINDOW {
                 fills.pop_first();
             }
         }
@@ -224,7 +223,7 @@ impl Archive {
         let health = json!({
             "observedAt": now, "lastSync": (run.last_sync > 0).then_some(run.last_sync),
             "verified": available.is_some(), "pending": pending, "withdrawals": run.withdrawals.len(),
-            "intent": intent, "alarm": alarm, "window": WINDOW
+            "intent": intent, "alarm": alarm, "window": SNAPSHOT_WINDOW
         });
         // Only observations and health change on most audits. Reuse one immutable
         // image directly, never a chain of deltas. Restart always starts a new anchor.
@@ -352,7 +351,7 @@ fn archived(db: &SnapshotReader, end: u64, point: Point) -> Api<Value> {
     for (i, order) in frame.orders.iter_mut().enumerate() {
         order["id"] = json!(format!("#{seq}-{}", i + 1));
     }
-    let timeline = summaries(db, seq + 1, WINDOW)?;
+    let timeline = summaries(db, seq + 1, SNAPSHOT_WINDOW)?;
     let mut data = frame.as_snapshot(candles, &frame.fills, timeline);
     data["monitor"] = row.health;
     Ok(data)
@@ -654,6 +653,7 @@ mod tests {
         assert_eq!(data["mode"], "live");
         assert_eq!(data["monitor"]["withdrawals"], 1);
         assert_eq!(data["orders"][0]["status"], "待撤 · 未确认");
+        assert_eq!(data["orders"][0]["onBook"], false);
         assert_eq!(data["fills"].as_array().unwrap().len(), 1);
         assert_eq!(data["fills"][0]["time"], t + 4);
         for key in ["freeCash", "freeHype", "reserved", "gap"] {
@@ -671,7 +671,8 @@ mod tests {
             assert!(!data.to_string().contains(private));
         }
         let candles = data["candles"].as_array().unwrap();
-        assert_eq!(candles.len(), WINDOW);
+        assert_eq!(data["monitor"]["window"], 160);
+        assert_eq!(candles.len(), SNAPSHOT_WINDOW);
         assert!(
             candles
                 .windows(2)
@@ -682,7 +683,7 @@ mod tests {
         assert_eq!(old["funds"]["freeCash"], "180");
         assert_eq!(old["timeline"].as_array().unwrap().len(), 1);
         assert_eq!(old["fills"], json!([]));
-        for _ in 0..WINDOW {
+        for _ in 0..SNAPSHOT_WINDOW {
             publish(&run, &model, None, t + 6);
         }
         assert_eq!(read(Some(1)).await.unwrap().0, old);
@@ -691,7 +692,7 @@ mod tests {
                 .as_array()
                 .unwrap()
                 .len(),
-            WINDOW
+            SNAPSHOT_WINDOW
         );
         assert_eq!(read(Some(164)).await.unwrap_err(), StatusCode::NOT_FOUND);
         let current = read(None).await.unwrap().0;
@@ -725,6 +726,10 @@ mod tests {
             store.snapshot(163).unwrap().unwrap().len()
                 < store.snapshot(2).unwrap().unwrap().len() / 4
         );
+        let page = serde_json::from_value(json!({"limit": 200})).unwrap();
+        let Json(all) = history(State(rx.clone()), Query(page)).await.unwrap();
+        assert_eq!(all.len(), 163);
+        assert_eq!(all[0].seq, 1);
         let page = serde_json::from_value(json!({"before": 10,"limit": 2})).unwrap();
         let Json(items) = history(State(rx.clone()), Query(page)).await.unwrap();
         assert_eq!(items.iter().map(|i| i.seq).collect::<Vec<_>>(), [8, 9]);

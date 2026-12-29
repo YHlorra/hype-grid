@@ -52,9 +52,12 @@ pub(super) struct Page {
     limit: Option<usize>,
 }
 impl Page {
+    const DEFAULT_LIMIT: usize = 100;
+    const MAX_LIMIT: usize = 200;
+
     pub fn size(&self) -> Api<usize> {
-        let n = self.limit.unwrap_or(100);
-        (1..=200)
+        let n = self.limit.unwrap_or(Self::DEFAULT_LIMIT);
+        (1..=Self::MAX_LIMIT)
             .contains(&n)
             .then_some(n)
             .ok_or(StatusCode::BAD_REQUEST)
@@ -67,7 +70,7 @@ async fn snapshot(State(data): State<ReadModel>, Query(point): Query<Point>) -> 
     if seq == 0 || seq >= i64::MAX as u64 {
         return Err(StatusCode::BAD_REQUEST);
     }
-    let history = data.read(seq + 1, 160).await?;
+    let history = data.read(seq + 1, view::SNAPSHOT_WINDOW).await?;
     if history.last().map(|f| f.summary.seq) != Some(seq) {
         return Err(StatusCode::NOT_FOUND);
     }

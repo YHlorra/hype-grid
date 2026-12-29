@@ -1,14 +1,14 @@
-#![forbid(unsafe_code)]
 mod live;
 mod monitor;
 mod paper;
 mod server;
 mod view;
 use hype_grid::{
-    WARMUP,
+    BAR_INTERVAL, CHECKPOINT_BARS, WARMUP,
     candle::Candle,
     simulation::{Assumption, Simulation, synthetic},
     store::{AccountLock, Store},
+    venue::CANDLE_SNAPSHOT_LIMIT,
 };
 use sha2::{Digest, Sha256};
 use std::{
@@ -17,10 +17,19 @@ use std::{
     path::PathBuf,
     time::{Duration, Instant},
 };
-use view::Frame;
+use view::{Frame, SNAPSHOT_WINDOW};
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
-const USAGE: &str = "HYPE Grid • HYPE/USDC spot\n  hype-grid [demo | paper | replay <30m.json>] [--data DIR] [--port PORT] [--interval-ms MS] [--stress] [--once]\n  hype-grid inspect\n  hype-grid live preview CONFIG\n  hype-grid live (approve | restart) CONFIG [--monitor PORT]\n\nLive requires explicit local authorization and an isolated agent. For demo and replay no wallet is required. Demo uses synthetic prices. Replay reads a local Hyperliquid candleSnapshot.\n--once finishes without starting the UI. paper and inspect use public market data only.";
+const DEFAULT_INTERVAL: Duration = Duration::from_secs(5);
+const MIN_INTERVAL_MS: u64 = 100;
+const MAX_INTERVAL_MS: u64 = 3_600_000;
+
+fn usage() -> String {
+    format!(
+        "HYPE Grid • HYPE/USDC spot\n  hype-grid [demo | paper | replay <{BAR_INTERVAL}.json>] [--data DIR] [--port PORT] [--interval-ms MS] [--stress] [--once]\n  hype-grid inspect\n  hype-grid live preview CONFIG\n  hype-grid live (approve | restart) CONFIG [--monitor PORT]\n\nLive requires explicit local authorization and an isolated agent. For demo and replay no wallet is required. Demo uses synthetic prices. Replay reads a local Hyperliquid candleSnapshot.\n--once finishes without starting the UI. paper and inspect use public market data only."
+    )
+}
+
 struct Options {
     dir: PathBuf,
     port: u16,
@@ -34,7 +43,7 @@ impl Options {
         let mut opt = Self {
             dir: PathBuf::from("runtime"),
             port: 8787,
-            interval: Duration::from_secs(5),
+            interval: DEFAULT_INTERVAL,
             once: false,
             source: None,
             scenario: Assumption::Normal,
@@ -49,12 +58,15 @@ impl Options {
                 "--once" => opt.once = true,
                 "--interval-ms" => {
                     let ms: u64 = args.next().ok_or("missing interval")?.parse()?;
-                    if !(100..=3_600_000).contains(&ms) {
-                        return Err("interval must be 100..3600000 ms".into());
+                    if !(MIN_INTERVAL_MS..=MAX_INTERVAL_MS).contains(&ms) {
+                        return Err(format!(
+                            "interval must be {MIN_INTERVAL_MS}..{MAX_INTERVAL_MS} ms"
+                        )
+                        .into());
                     }
                     opt.interval = Duration::from_millis(ms);
                 }
-                _ => return Err(USAGE.into()),
+                _ => return Err(usage().into()),
             }
         }
         Ok(opt)
@@ -83,8 +95,11 @@ impl Run {
         } else if let Some(path) = &opt.source {
             let bytes = fs::read(path)?;
             let rows: Vec<Candle> = serde_json::from_slice(&bytes)?;
-            if rows.len() <= WARMUP || rows.len() > 5000 {
-                return Err("expected 685..5000 closed candles".into());
+            if !(CHECKPOINT_BARS..=CANDLE_SNAPSHOT_LIMIT).contains(&rows.len()) {
+                return Err(format!(
+                    "expected {CHECKPOINT_BARS}..{CANDLE_SNAPSHOT_LIMIT} closed candles"
+                )
+                .into());
             }
             let now = i64::try_from(
                 std::time::SystemTime::now()
@@ -131,7 +146,7 @@ impl Run {
             }
             (0, engine)
         };
-        let recent = frames(&store, seq + 1, 160)?;
+        let recent = frames(&store, seq + 1, SNAPSHOT_WINDOW)?;
         // Never prepend a later session's warmup to an earlier decision.
         let warm = if paper && seq > 0 { vec![] } else { warm };
         Ok(Self {
@@ -162,7 +177,7 @@ impl Run {
         Ok(true)
     }
     fn advance(&mut self, bars: &[Candle]) -> Result<()> {
-        for chunk in bars.chunks(160) {
+        for chunk in bars.chunks(Store::MAX_SNAPSHOT_BATCH) {
             let mut batch = Vec::with_capacity(chunk.len());
             for bar in chunk {
                 let changes = self
@@ -179,7 +194,7 @@ impl Run {
                     frame.mode = "paper".into();
                 }
                 batch.push(serde_json::to_vec(&frame)?);
-                if self.recent.len() == 160 {
+                if self.recent.len() == SNAPSHOT_WINDOW {
                     self.recent.pop_front();
                 }
                 self.recent.push_back(frame);
@@ -218,7 +233,7 @@ async fn main() -> Result<()> {
     let mut args = env::args().skip(1).peekable();
     match args.peek().map(String::as_str) {
         Some("--help" | "-h") => {
-            println!("{USAGE}");
+            println!("{}", usage());
             return Ok(());
         }
         Some("live") => {
@@ -230,7 +245,7 @@ async fn main() -> Result<()> {
             let venue = Venue::new(Network::Mainnet)?;
             let market = venue.market().await?;
             let clock = venue.clock().await?;
-            let bars = venue.candles(&market, WARMUP + 1, &clock).await?;
+            let bars = venue.candles(&market, CHECKPOINT_BARS, &clock).await?;
             let book = venue.book(&market, &clock).await?;
             println!(
                 "{} asset={} bars={} bid={} ask={} time={}",
@@ -248,8 +263,8 @@ async fn main() -> Result<()> {
     let paper = args.next_if(|arg| arg == "paper").is_some();
     let opt = Options::parse(args)?;
     let (stream, bars) = if paper {
-        if opt.source.is_some() || opt.interval != Duration::from_secs(5) {
-            return Err("paper uses public 30m closes only".into());
+        if opt.source.is_some() || opt.interval != DEFAULT_INTERVAL {
+            return Err(format!("paper uses public {BAR_INTERVAL} closes only").into());
         }
         let (stream, bars) = paper::Stream::open().await?;
         (Some(stream), Some(bars))

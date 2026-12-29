@@ -66,6 +66,8 @@ fn stale_crossed_and_empty_book() {
     let m = mainnet_fixture();
     let mut v = json!({"time":9000,"coin":"@107","levels":[[{"px":"80","sz":"1","n":1}],[{"px":"81","sz":"1","n":1}]]});
     assert_eq!(parse_book(&v, &m, (9000, 9200)).unwrap().bid, dec!(80));
+    assert!(parse_book(&v, &m, (13_999, 14_000)).is_ok());
+    assert_eq!(parse_book(&v, &m, (14_000, 14_001)), Err(VenueError::Clock));
     assert!(parse_book(&v, &m, (14900, 15000)).is_err());
     v["levels"][1][0]["px"] = json!("79");
     assert!(parse_book(&v, &m, (9000, 9200)).is_err());

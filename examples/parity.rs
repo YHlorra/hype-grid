@@ -1,13 +1,15 @@
 //! Strict local experiment. Requires the three research captures and independent oracle files.
 use hype_grid::{
     BAR_MS, WARMUP,
-    candle::{Candle, DataError},
+    candle::DataError,
     signal::{Model, Signal},
 };
 use rust_decimal::prelude::ToPrimitive;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use std::{collections::BTreeSet, fs};
+use std::collections::BTreeSet;
+
+mod reference;
 
 fn numeric(x: f64) -> Value {
     if x.fract() == 0. {
@@ -57,25 +59,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut timestamps = BTreeSet::new();
     let mut checks = 0;
     let mut decisions = 0;
-    for (date, hash) in [
-        (
-            "2026-10-09",
-            "dfe1efc9175b0d62144b06bdb0d7eeb8da4eec61a4e87afa2f65aad208baddad",
-        ),
-        (
-            "2026-10-29",
-            "fe76925b162fdc38f8c259683602bcc8c0e0145b206c6ce731cfe1f598205e83",
-        ),
-        (
-            "2026-11-14",
-            "057f68d1e11afa64e6a184df25e1ade68546e47d59cd62f54f6b8cca6888aaa5",
-        ),
-    ] {
-        let raw = fs::read(format!(".research-cache/{date}.json"))?;
-        assert_eq!(format!("{:x}", Sha256::digest(&raw)), hash);
-        let bars: Vec<Candle> = serde_json::from_slice(&raw)?;
-        let expected: Vec<Value> =
-            serde_json::from_slice(&fs::read(format!(".research-cache/oracle-{date}.json"))?)?;
+    for sample in reference::samples() {
+        let date = &sample.day;
+        let bars = sample.candles()?;
+        let raw = reference::verified(&format!("oracle-{date}"), &sample.oracle)?;
+        let expected: Vec<Value> = serde_json::from_slice(&raw)?;
         assert_eq!((bars.len(), expected.len()), (732, 48));
         let mut model = Model::new("@107");
         let (mut down, mut up, mut releases, mut rebuilds) = (0, 0, 0, 0);

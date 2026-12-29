@@ -2,7 +2,7 @@ import { createRoot } from 'react-dom/client'
 import { Chart } from './Chart'
 import { Ledger } from './Ledger'
 import { useTerminal } from './feed'
-import { guard, number, price, utc, utcSeconds, type Snapshot } from './model'
+import { BAR_MINUTES, guard, number, price, utc, utcSeconds, type Snapshot } from './model'
 import './app.css'
 
 const modes = { simulation: '离线模拟', paper: '纸面交易', live: '实盘' }
@@ -81,7 +81,7 @@ function Terminal() {
       <div className={`market ${history ? 'past' : ''}`}>
         <div className="instrument"><strong>HYPE/USDC</strong><small>现货 · {data.market}</small></div>
         <div className="quote"><strong className={change == null ? '' : change >= 0 ? 'buy' : 'sell'}>{price(s.close)}</strong>
-          {change != null && <small className={change >= 0 ? 'buy' : 'sell'}>30m {number(change, 2, 2, true)}%</small>}
+          {change != null && <small className={change >= 0 ? 'buy' : 'sell'}>{`${BAR_MINUTES}m `}{number(change, 2, 2, true)}%</small>}
         </div>
         <div><small>{s.established ? '网格中心' : '候选中心'}</small><b>{price(s.center)}</b></div>
         <div><small>{s.established ? '网格步距' : '候选步距'}</small><b>{number(s.step * 100, 2, 2)}%</b></div>
@@ -99,7 +99,7 @@ function Terminal() {
         <Position data={data} />
         <Ledger data={data} select={select} pinned={history} />
       </div>
-      <footer><span>H 模型 · 30 分钟收盘</span><span>{utc(s.closeMs)} UTC · #{data.seq}</span></footer>
+      <footer><span>H 模型 · {BAR_MINUTES} 分钟收盘</span><span>{utc(s.closeMs)} UTC · #{data.seq}</span></footer>
     </> : <div className="waiting" role="status">{failure ? '暂时无法获取策略快照' : '正在读取策略快照…'}</div>}
   </main>
 }

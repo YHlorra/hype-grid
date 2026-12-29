@@ -17,7 +17,7 @@ use hype_grid::{
     planner::Book,
     signal::Model,
     store::Store,
-    venue::{AccountClient, Clock, OrderId, OrderState, Outcome, Snapshot, Venue},
+    venue::{AccountClient, Clock, OrderId, OrderState, Outcome, Snapshot, Venue, book_time_valid},
 };
 pub(crate) use runner::launch;
 use serde_json::json;
@@ -235,9 +235,9 @@ impl Driver {
     }
     fn fresh(&self, now: i64) -> bool {
         self.synced
-            && self.book.is_some_and(|b| {
-                (0..=5000).contains(&(now - b.at)) && b.at / BAR_MS == now / BAR_MS
-            })
+            && self
+                .book
+                .is_some_and(|b| book_time_valid(b.at, now) && b.at / BAR_MS == now / BAR_MS)
     }
     fn final_check(
         &mut self,

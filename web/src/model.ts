@@ -6,7 +6,7 @@ export type Candle = {
 export type Signal = {
   market: string; closeMs: number; close: string
   center: number; step: number; candidateCenter: number; candidateStep: number
-  trend: number; side: number; stage: 'open' | 'confirmed' | 'watch'
+  trend: -1 | 0 | 1; side: -1 | 0 | 1; stage: 'open' | 'confirmed' | 'watch'
   reason: 'none' | 'hour' | 'failed' | 'decay' | 'reclaim' | 'range'
   rebuild: boolean; dipRelease: boolean; established: boolean
   atrPct: number; bbLower: number; bbUpper: number; er: number
@@ -14,16 +14,16 @@ export type Signal = {
   safe: number; guardQuiet: number; quiet: number
 }
 export type Summary = {
-  seq: number; time: number; observedAt?: number; status?: string; price: string; side: number; stage: string
+  seq: number; time: number; observedAt?: number; status?: string; price: string; side: Signal['side']; stage: Signal['stage']
   rebuild: boolean; dipRelease: boolean; released: boolean; halted: boolean; reason: string
 }
-export type Snapshot = {
-  seq: number; mode: 'simulation' | 'paper' | 'live'; status: string
+type Monitor = {
+  observedAt: number; lastSync: number | null; verified: boolean; pending: number
+  withdrawals: number; alarm: string | null; intent: 'running' | 'paused' | 'stopped'; window: number
+}
+export type Snapshot = ({ mode: 'live'; monitor: Monitor } | { mode: 'simulation' | 'paper'; monitor?: never }) & {
+  seq: number; status: string
   reason: string; next: string; market: string; signal: Signal; candles: Candle[]
-  monitor?: {
-    observedAt: number; lastSync: number | null; verified: boolean; pending: number
-    withdrawals: number; alarm: string | null; intent: 'running' | 'paused' | 'stopped'; window: number
-  }
   funds: {
     cash: string; freeCash: string | null; hype: string; freeHype: string | null; lockedHype?: string | null; base: string
     reserve: string; reserved: string | null; gap: string | null; cost: string; equity: string
@@ -31,7 +31,7 @@ export type Snapshot = {
   }
   orders: {
     id: string; key?: string; side: Side; price: string; qty: string; status: string
-    purpose?: string; source?: string; created: number
+    purpose?: string; source?: string; created: number; onBook?: boolean
     allocation?: {
       qty: string; feeReserve: string; minPrice: string
       lots: { qty: string; unitCost: string }[]
@@ -49,22 +49,37 @@ export function number(value: string | number | null, min = 0, max = 6, signed =
     signDisplay: signed ? 'exceptZero' : 'auto',
   })
 }
-export const price = (value: string | number) => number(value, 3, 3)
+export const BAR_MINUTES = 30
+export const BAR_MS = BAR_MINUTES * 60_000
+export const PRICE_DIGITS = 3
+export const PRICE_STEP = 10 ** -PRICE_DIGITS
+export const price = (value: string | number) => number(value, PRICE_DIGITS, PRICE_DIGITS)
+
+// Persisted snapshots from before the onBook field only have a localized status.
+export function isOnBook(order: Pick<Snapshot['orders'][number], 'status' | 'onBook'>) {
+  return order.onBook === undefined
+    ? /^(?:模拟)?(?:在簿|已挂单|已确认在簿|挂单中|部分成交)$/.test(order.status)
+    : order.onBook === true
+}
 export const utc = (ms: number) => new Date(ms).toISOString().slice(0, 16).replace('T', ' ')
 export const direction = (side: Side) => side === 'buy' ? '买入' : '卖出'
 export const guard = ({ side, stage }: Pick<Summary, 'side' | 'stage'>) =>
   side ? `${side < 0 ? '下跌' : '上涨'}保护${stage === 'watch' ? '观察' : ''}` : '无方向保护'
 
-export function eventLabel(event: Summary, prev?: Summary) {
+type DecisionEvent = { kind: 'critical' | 'guard' | 'reserve' | 'rebuild'; label: string }
+export function decisionEvent(event: Summary, prev?: Summary): DecisionEvent | undefined {
   const circuit = event.halted !== !!prev?.halted ? (event.halted ? '急跌熔断' : '熔断解除') : ''
-  if (event.dipRelease) return [circuit, event.released ? '专款已释放' : '拦截释放'].filter(Boolean).join(' · ')
-  if (circuit) return circuit
-  if (prev?.released && !event.released) return '专款恢复'
-  if (event.side && (!prev || event.side !== prev.side || event.stage !== prev.stage)) return guard(event)
-  if (prev?.side && !event.side) return '解除保护'
-  return event.rebuild ? '重建网格' : ''
+  if (event.dipRelease) {
+    const label = event.released ? '专款已释放' : '拦截释放'
+    return { kind: circuit ? 'critical' : 'reserve', label: circuit ? `${circuit} · ${label}` : label }
+  }
+  if (circuit) return { kind: 'critical', label: circuit }
+  if (prev?.released && !event.released) return { kind: 'reserve', label: '专款恢复' }
+  if (event.side && (event.side !== prev?.side || event.stage !== prev.stage)) return { kind: 'guard', label: guard(event) }
+  if (prev?.side && !event.side) return { kind: 'critical', label: '解除保护' }
+  return event.rebuild ? { kind: 'rebuild', label: '重建网格' } : undefined
 }
 
 // A live trade at the exact boundary belongs to the newly opened bar. Simulation fills settle at close.
-export const closeTime = (ms: number, live = false) => Math.ceil((ms + (live ? 1 : 0)) / 1_800_000) * 1_800_000
+export const closeTime = (ms: number, live = false) => Math.ceil((ms + (live ? 1 : 0)) / BAR_MS) * BAR_MS
 export const utcSeconds = (ms: number) => new Date(ms).toISOString().slice(0, 19).replace('T', ' ')

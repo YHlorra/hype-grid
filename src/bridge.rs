@@ -172,10 +172,7 @@ impl Signer {
             return Err(SignError);
         }
         let network = binding.network();
-        let asset = match network {
-            Network::Mainnet => 10107,
-            Network::Testnet => 11035,
-        };
+        let asset = network.spot_asset();
         // This view is for inspection only. Both wire messages serialize the typed action directly.
         let view = serde_json::to_value(&p.action).map_err(|_| SignError)?;
         let valid = match &p.action {

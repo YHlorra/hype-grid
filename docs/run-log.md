@@ -1,130 +1,73 @@
-# HYPE Grid 调研复核记录
+# HYPE Grid 复核记录
 
-2026-12-28，北京时间。以下相对路径从 `hype-grid` 目录起算。`.research-cache/` 仅作本地复核，已列入 `.gitignore`。本页保留首轮调研记录，后续核对按证据来源列在末节。外部观测限于公开行情、市场信息和公开资料，未查真实账户、签名、交易或发布。
-
-## 输入与目录
-
-读入附件 `pasted-text.txt` 共 183 行，按原文件字节计算 SHA-256，得到 `01CD01BF11461282AAF939EBC5B5F80F9095B2A329939F84D7721553A5F6EE4E`。首轮创建 `hype-grid/` 时，`git -C .. check-ignore -v -- hype-grid/` 命中父仓库 `.git/info/exclude` 第 58 行。当时尚未初始化子仓库。后续独立仓库以 `f7f250d` 保存调研基线，原稿复原件与附件散列一致。原稿、私有策略源码和钱包材料不随包分发。
-
-## 首轮协议和工具链调研
-
-[Hyperliquid SDK 列表](https://hyperliquid.gitbook.io/hyperliquid-docs/for-developers/api)用于辨别官方与社区实现。下列命令记录上游版本核对过程。当前 Rust 工程依赖见 [Cargo.toml](../Cargo.toml)，构建无需 Go。
-
-查阅报告各节链接中的官方资料。用 `Invoke-WebRequest` 获取 GitBook Markdown，缓存于 `.research-cache/`。主要原文为 `asset-ids.md`、`exchange-endpoint.md`、`info-endpoint.md`、`websocket-subscriptions.md`、`tick-and-lot-size.md`、`fees.md`、`nonces-and-api-wallets.md`、`signing.md`、`error-responses.md` 和 `rate-limits-and-user-limits.md`。GitHub 原始文件用 `gh api` 读取。对报告内五个固定版本源码链接发送 HEAD 请求，均返回 200。
-
-```powershell
-go version
-node --version
-gh api repos/sonirico/go-hyperliquid/releases/latest --jq '.tag_name'
-gh api repos/sonirico/go-hyperliquid/commits/v0.52.7 --jq '.html_url'
-gh api 'repos/sonirico/go-hyperliquid/contents/go.mod?ref=v0.52.7' --jq '.content | @base64d | split("\n") | .[:17][]'
-gh api 'repos/sonirico/go-hyperliquid/contents/exchange_orders.go?ref=v0.52.7' --jq '.content | @base64d | split("\n") | .[:17][]'
-```
-
-本机返回 `go1.27.0 windows/amd64` 和 `v26.15.1`。调研时 Go SDK 稳定版为 `v0.52.7`，提交 `33264fd00b017b9faba38daaa7c312d505a75cbd`。复核时以此版本为准。另查 Go 开发分支 `40e1e3d976541445e03991c1b0de1a70eaa9a238`、Python `8d8e554faf30b53be91deb69679aba4ee8cdf626`、Rust `820b56a12282c42013a5c7086ba871af60bdab89`。缓存中的 `info.go.txt`、`exchange.go.txt` 和 `go.mod.txt` 属于开发分支。该次没有构建 SDK 或测试签名。
-
-- [Go v0.52.7](https://github.com/sonirico/go-hyperliquid/releases/tag/v0.52.7) 的 [go.mod](https://github.com/sonirico/go-hyperliquid/blob/v0.52.7/go.mod) 要求 Go 1.27.4。[下单字段](https://github.com/sonirico/go-hyperliquid/blob/v0.52.7/exchange_orders.go#L9-L17)使用 `float64`，另查[元数据与订单查询](https://github.com/sonirico/go-hyperliquid/blob/v0.52.7/info.go)。
-- 对照[官方 Python 的市场映射](https://github.com/hyperliquid-dex/hyperliquid-python-sdk/blob/8d8e554faf30b53be91deb69679aba4ee8cdf626/hyperliquid/info.py#L44-L55)和[社区 Rust 的订单字段](https://github.com/infinitefield/hypersdk/blob/820b56a12282c42013a5c7086ba871af60bdab89/src/hypercore/types/info.rs#L355-L366)。后续对 `hypersdk 0.5.0` 发布包的独立核对、固定提交和 SHA-256 见[协议核验](protocol.md)。
+以下观测和实验记录于 2026-12-28，采集时间为北京时间，样本日按 UTC 划分。只访问过公开行情、市场信息和公开资料，未查询真实账户、签名或交易。
 
 ## 公开行情
 
-17:14 使用 `Invoke-RestMethod` 向 `https://api.hyperliquid.xyz/info` 和 `https://api.hyperliquid-testnet.xyz/info` 分别发送 JSON `{ "type": "spotMeta" }`。按 `tokens` 表中的 HYPE、USDC 编号匹配 `universe` 中有序的代币对，分别得到 `@107`、`@1035`。主网在 17:16 返回三段 `candleSnapshot`，以下为请求构造方式。`startTime` 包括预热期，`endTime` 为样本日最后一毫秒。历史接口窗口会滚动，日后按原时间请求可能拿不到完整长度。
+17:14 首查、17:42 复查两网 `spotMeta`。按 HYPE、USDC 的代币索引顺序匹配交易对，两网均为 `isCanonical=false`、`szDecimals=2`。按[现货资产编号规则](https://hyperliquid.gitbook.io/hyperliquid-docs/for-developers/api/asset-ids)，挂撤单用交易对索引加 10000。
+
+| 网络 | HYPE / USDC 索引 | 行情名 | 挂撤单 `asset` |
+|---|---|---|---:|
+| 主网 | 150 / 0 | `@107` | 10107 |
+| 测试网 | 1105 / 0 | `@1035` | 11035 |
+
+17:16 向主网 `POST https://api.hyperliquid.xyz/info` 请求 `candleSnapshot`，`req` 中 `coin=@107`、`interval=30m`。设样本日 UTC 零点毫秒为 `D`，取 `startTime=D-684*1800000`、`endTime=D+86400000-1`。每段含 684 根预热线和当日 48 根闭合线。`t` 为开盘毫秒，`T` 为末毫秒，收盘边界取 `T+1`。
+
+[样本清单](../examples/reference.json)记录每个样本日、UTC 起点、原始行情和基准输出的 SHA-256。工具按原始字节校验本地 `.research-cache/<日期>.json` 和 `oracle-<日期>.json`。
+
+[查询接口](https://hyperliquid.gitbook.io/hyperliquid-docs/for-developers/api/info-endpoint)只保留最近 5000 根，[历史归档](https://hyperliquid.gitbook.io/hyperliquid-docs/historical-data)不提供现货 K 线，窗口移出后无法保证重取。未确认原始响应的再分发许可。公开仓库不含这些响应、原稿、私有策略源码、原引擎输出或钱包材料。
+
+## 协议与原稿的冲突
+
+- 原稿同时要求 `GTC` 和只挂单。[下单接口](https://hyperliquid.gitbook.io/hyperliquid-docs/for-developers/api/exchange-endpoint)只能选一个 `tif`，故取 `Alo`。模型的 0.001 格点还须满足[现货精度](https://hyperliquid.gitbook.io/hyperliquid-docs/for-developers/api/tick-and-lot-size)。[交易所最低额](https://hyperliquid.gitbook.io/hyperliquid-docs/for-developers/api/error-responses)为 10 USDC，10.50 是策略缓冲。
+- [费率表](https://hyperliquid.gitbook.io/hyperliquid-docs/trading/fees)只能用于估算。实际成本按[逐笔成交](https://hyperliquid.gitbook.io/hyperliquid-docs/for-developers/api/websocket/subscriptions)的 `feeToken` 和带符号的 `fee` 核算，净到账成本已含的买费不再扣一次。
+- [成交查询](https://hyperliquid.gitbook.io/hyperliquid-docs/for-developers/api/info-endpoint)的 `userFillsByTime` 专条写明每次最多 2000 笔、仅最近 10000 笔可查，时间查询总则另列 500 项或不同区块。两者优先级不明，[补查程序](../src/venue/fills.rs)按 500 项拆窗。同毫秒仍截断或历史已滚出时，无法凭挂单消失推断余额已释放。
+- [API 钱包](https://hyperliquid.gitbook.io/hyperliquid-docs/for-developers/api/nonces-and-api-wallets)按签名人管理 `nonce`，查账用实际交易地址。`expiresAfter` 限制请求受理时间，授权过期后在簿单仍可能成交。[官方 SDK 签名函数](https://github.com/hyperliquid-dex/hyperliquid-python-sdk/blob/4e436273ab1bec32ca9cd78918f203daaf4fc0a5/hyperliquid/utils/signing.py)只核过源码与 0.24.1 发布包，未实签。
+- 18:33 同一连接约 14 秒内收到 2 帧 `l2Book`、25 帧 `bbo`，因此选用[最优报价订阅](https://hyperliquid.gitbook.io/hyperliquid-docs/for-developers/api/websocket/subscriptions)。18:51 [主网探针](../examples/feed_probe.rs)取得 829 根连续闭合线和 3 帧 `bbo`，未触发静默补查，也未验证断线恢复。
+
+## 原 H 引擎与滚动基准
+
+原引擎为 `hype-grid-h@1.0.0`，Python 3.13.7、Nautilus Trader 2.0.0rc12。私有源仓 HEAD 为 `0ec68d75e55e03e86f0db5398db74afef9c78945`，`live` 和 `core` 有未提交修改。复核以实际加载文件和两次生成均一致的基准数组为准。
+
+| 原引擎模块 | SHA-256 |
+|---|---|
+| `hype_grid_h_live.py` | `3d584f3937f484709ee0bdf343c77adc2d7a9190438483956b9dff8d6dbb5d0e` |
+| `hype_grid_h_core.py` | `71697194c5e9a339f133f27fdd8a3446d75f8c15a31b57a1c800728dc26de03b` |
+| `hype_grid_h_public.py` | `6c7e06eed51f78fa1f2236debafe2d71ee5fc7f3fa2c0cbb7779e3e3764b32bd` |
+
+[原在线入口复算](../tools/oracle.py)首次把 684 根预热线和当前线交给 `_evaluate`，之后每次取截至当前的 686 根，传入上一根经 JSON 往返的 `state`，重新预热指标。校验和取末 685 根。小时指标只合并整点收齐的两根半小时线。
+
+连续递推与在线滚动的八档报价相同，但 11 月 14 日第 14 至 48 根的步距和状态校验和不同，因此用在线滚动结果作基准。原引擎同根恢复会丢失首次重建事件，[Rust 检查点](../src/signal.rs)保留首次完整决策。
+
+11 月 14 日第 8 根进入下跌保护，第 12 根转观察，第 14 根收复边界并重建，出现三段中唯一一次专款释放信号。原 Go 执行逻辑可能在急跌后重新开放专款。[熔断](../src/crash.rs)与释放同时发生时，[账本](../src/ledger.rs)优先执行熔断，消耗释放事件并保留专款，恢复后不补放。
+
+## 三段回放与静置对照
+
+[逐字段对照](../examples/parity.rs)中，三段共 144 次决策与原滚动结果一致，含指标、八档报价和原版状态校验和。每段第 24 根恢复后比到第 48 根。第 48 根是样本终点，只能核对同根恢复。
+
+[模拟回放](../examples/evaluate.rs)按日期和情景独立开账，起点均为 480 USDC 和 3 HYPE，含 120 USDC 专款和 1 HYPE 底仓。静置组合原样持有。两者按当日收盘价估值，表中差额为网格扣费后权益减静置权益，单位为 USDC。
+
+| UTC 样本日 | HYPE 开收盘涨跌 | 静置期末权益 | 正常差额 | 压力差额 |
+|---|---:|---:|---:|---:|
+| 2026-10-09 | -0.0558% | 732.435 | +0.488620780 | +0.391061560 |
+| 2026-10-29 | +10.1585% | 746.403 | -1.033663444 | -6.119460616 |
+| 2026-11-14 | -10.2652% | 672.963 | -34.736385832 | -34.890241664 |
+
+[模拟器](../src/simulation.rs)只撮合每根 K 线开盘时已在簿的订单。正常档要求收盘价严格越过挂价，成交上限为当根成交量的 0.1%，费率 0.04%。压力档要求越过挂价的幅度大于 0.2%，上限降到 0.01%，费率升至 0.08%。两档均按挂价成交，买费扣 HYPE，卖费扣 USDC。
+
+两档都只有横盘日胜过静置。半小时线无法还原盘中路径、排队、深度和撤单延迟。三个独立窗口不能证明连续运行 72 小时，也无法核实原稿试验 175、176 的实际成交、收益或回撤。
+
+## 本地复查与测量范围
+
+从仓库根目录运行。按[构建说明](../README.zh-CN.md)准备依赖和 Cargo 缓存。完整检查还需要上述六份本地 JSON、Python Playwright 和匹配的 Chromium。
 
 ```powershell
-$ErrorActionPreference = 'Stop'
-foreach ($day in '2026-10-09','2026-10-29','2026-11-14') {
-    $start = ([DateTimeOffset]::Parse($day+'T00:00:00Z')).ToUnixTimeMilliseconds()
-    $req = @{type='candleSnapshot';req=@{coin='@107';interval='30m';startTime=$start-684*1800000;endTime=$start+86400000-1}} | ConvertTo-Json -Compress
-    $r = Invoke-WebRequest -Method Post -Uri 'https://api.hyperliquid.xyz/info' -Body $req -ContentType 'application/json' -TimeoutSec 12
-    $bars = ConvertFrom-Json -InputObject $r.Content -AsHashtable -NoEnumerate
-    $bars.Count
-}
+Get-FileHash -Algorithm SHA256 -Path .research-cache/2026-*.json,.research-cache/oracle-2026-*.json | Format-List Path,Hash
+python -B tools/check.py --reference --browser
 ```
 
-初次解析返回一项，直接用默认 `ConvertFrom-Json` 复查时报告 `Cannot convert the JSON string because it contains keys with different casing`。改为区分大小写的哈希表，分别读取 `['t']`、`['T']`。将原始响应正文以 UTF-8 无 BOM 保存，再用 Python 十进制独立计算。
+仅有三份原始行情时，可运行 `cargo run --offline --locked --no-default-features --example evaluate` 重算表格。重建基准还需要同级私有源仓和上述 Python 环境。`python -B -I tools/oracle.py` 校验重算结果，只有散列匹配且文件不存在时才写入。合成行情无法替代这组对照。
 
-| 本地样本文件 | SHA-256 |
-|---|---|
-| `.research-cache/2026-10-09.json` | `DFE1EFC9175B0D62144B06BDB0D7EEB8DA4EEC61A4E87AFA2F65AAD208BADDAD` |
-| `.research-cache/2026-10-29.json` | `FE76925B162FDC38F8C259683602BCC8C0E0145B206C6CE731CFE1F598205E83` |
-| `.research-cache/2026-11-14.json` | `057F68D1E11AFA64E6A184DF25E1ADE68546E47D59CD62F54F6B8CCA6888AAA5` |
+当日测量限于 Windows 11 x64 单机。启动计时从创建进程到解析首份模拟快照，不含浏览器，首次启动未稳定达到 500 ms 目标。合成急跌只计到本机待撤队列写入 SQLite，未计签名、发送或交易所确认。十倍盘口是短时合成负载，历史重开使用重复画面，均未测长期资源增长。
 
-## 离线重算
-
-以下命令只读缓存。依次输出样本日、决策根数、涨跌幅百分数、振幅百分数，最后输出唯一时间戳数量和两个费用算例结果。
-
-```powershell
-python -c "import json,pathlib,datetime as dt; from decimal import Decimal as D
-seen=set()
-for day in ('2026-10-09','2026-10-29','2026-11-14'):
- a=json.loads(pathlib.Path('.research-cache',day+'.json').read_text(encoding='utf-8')); start=int(dt.datetime.fromisoformat(day+'T00:00:00+00:00').timestamp()*1000); assert len(a)==732
- for i,b in enumerate(a):
-  assert b['s']=='@107' and b['i']=='30m' and b['t']==start+(i-684)*1800000 and b['T']==b['t']+1799999 and b['t'] not in seen; seen.add(b['t'])
-  o,h,l,c=[D(b[k]) for k in 'ohlc']; assert 0<l<=min(o,c)<=max(o,c)<=h and b['n']>0 and D(b['v'])>0 and all(p%D('0.001')==0 for p in (o,h,l,c))
- d=a[684:]; print(day,len(d),round((D(d[-1]['c'])/D(d[0]['o'])-1)*100,4),round((max(D(b['h']) for b in d)/min(D(b['l']) for b in d)-1)*100,4))
-print(len(seen),D('0.13')*D('0.9996'),D('0.12')*D('81.88'))"
-if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-```
-
-```text
-2026-10-09 48 -0.0558 3.8726
-2026-10-29 48 10.1585 24.0229
-2026-11-14 48 -10.2652 19.8167
-2196 0.129948 9.8256
-```
-
-## 首轮文档校验
-
-`Get-FileHash -Algorithm SHA256` 对以下文件取值。标点检查的 Bash 包装命令首次返回 127，改用本机 `python` 调用同一个 `check_punctuation.py --lang zh` 检查中文文稿。下表只标识首轮文件字节，后续修订的文档会有不同散列。
-
-| 文件 | SHA-256 |
-|---|---|
-| `docs/research.md` | `4BB71D28AA1FCF472764ED1B49D57E1468DC0AC03E15327E6EDB0715B15AC24B` |
-| `docs/automation.md` | `7A0CA0DE6FDF5855BB9BFE5095DF345BE6028A07EB5CBF92F7F8C6C3F9B9A84B` |
-| `docs/field-notes.md` | `F935CD599594DBE9A02A0CE21B4185C91C11A2656745B6977AC0A22B7C70CB6E` |
-| `AGENTS.md` | `61BF18B4A2F6A7BF5653E587A07043470E01FDCDBCFF2BC413863B5D8B8750C6` |
-| `.gitignore` | `D5961A130CA5B010814C45BBBDA5A8E73277E269D05287D9F47838F1441B77A5` |
-
-## 后续复核与边界
-
-| 证据 | 复核结果与限制 |
-|---|---|
-| [原模型与保护规则](rules.md) · [滚动输出及散列](oracle.md) | 按实际源文件字节核对原模型。原在线入口逐根输出保存在本地 `oracle-<日期>.json`。连续推进与滚动恢复存在浮点差异，跨实现对照使用滚动结果 |
-| [Rust 逐字段对照](../examples/parity.rs) | 具备上表三份行情及对应三份原始输出时，在项目根目录运行 `cargo run --locked --example parity`。记录为 `unique_bars=2196 decisions=144 restarts=6`。上涨保护 25 根，下跌保护 17 根，专款释放信号 1 次。第 24 根恢复后再核剩余 24 根，第 48 根只核同根。无本地输入时不能重跑该对照 |
-| [模拟回放](replay.md) · [资金测试](funds-tests.md) | 两种撮合情景均仅横盘日略胜静置。原稿试验 175、176 的原始成交和收益未独立核实。模拟不证明真实排队或成交 |
-| [协议复查](protocol.md) · [公开行情短测](feed.md) | 17:42 复查两网 `spotMeta` 和主网 `exchangeStatus`。18:51 主网探针取得 829 根闭合线与 3 帧 `bbo`。账户核账逻辑使用 REST，未向真实账户发起查询 |
-| [首轮性能](performance.md) · [十倍合成盘口](burst.md) | 首次启动超标，测试队列耗时与合成盘口吞吐各自独立。正式风险落盘入队 P99、持续负载和真实断线恢复不能由这两项短测推断 |
-| [签名桥](signer.md) · [监控](monitor.md) | 无密钥测试和本机只读监控不构成签名或资金操作授权。测试网、主网交易及对外发布均须另行授权 |
-
-## 发行检查
-
-2026 年 12 月 28 日在 Windows x64 运行。复跑默认检查用 `python -B tools/check.py`，需先构建依赖并缓存 Rust 包。`--reference` 需要本地六份参考输入，`--browser` 使用 Python Playwright 及匹配的 Chromium。`--shots` 和录制脚本会更新对应的图片和录像。
-
-```powershell
-python -B tools/check.py --reference
-pwsh -NoProfile -File tools/coverage.ps1 -Baseline
-pwsh -NoProfile -File tools/coverage.ps1
-cargo build --release --offline --locked --features ui --bin hype-grid --example bench --example burst -j 2
-python -B tools/bench.py
-cargo test --release --features ui --locked --offline --bin hype-grid -j 2 committed_risk_queue_latency -- --nocapture
-cargo test --release --features ui --locked --offline --bin hype-grid -j 2 durable_monitor_history_reopens_without_a_listener -- --nocapture
-.\target\release\examples\burst.exe
-python -B tools/browser_test.py --release --shots
-python -B tools/record_demo.py --release
-ffprobe -v error -count_frames -show_entries stream=codec_name,codec_type,width,height,avg_frame_rate,duration,nb_read_frames -of json docs/screens/walkthrough.mp4
-```
-
-- 19:48 启动的离线检查运行 105 项不同 Rust 测试，另有示例重复两项。13 项 Python 测试禁用第三方模块。Vite 报告 Radix 的 `use client` 指令在客户端打包时被忽略，类型检查、构建、严格 Clippy、测试与许可检查均退出成功。两档模拟重启后分别得到相同的 53,825 与 55,718 字节快照，成交分别为 14 笔和 25 笔。历史工具读取了模拟库第 46 至 48 条，并用合成状态检查了未知余额和账户字段隔离。
-- [故障审计](safety.md)记录了首次运行 `strict_single_status_no_raw_errors`、`maximum_rebate_and_fee_reach_exact_limits_after_restart` 均失败，退出码 101。修正后连同暂停重启用例逐项通过，再跑全量。[分支报告](coverage.md)附四份本机产物校验和。[性能对照](results.md)附正式执行器单独计时命令与程序校验和。
-- 发行程序的本机 HTTP 只绑定临时回环端口。实际 Python 客户端输出 `simulation #49 close=74.215 orders=4 previous=[46, 47, 48]`。一次性宿主页打开真实 `/embed`，浏览器检查七个 Canvas、图表内零个 SVG、署名链接、缩放和十字线、历史、成交、订单详情、断线及跨进程锁。未打开用户日常浏览器。
-- 无监听的 10,001 条合成提交和 512 次强制写完整图表的风险计时分开运行，[记录了主库大小与重开成本](results.md)。另在浏览器第二页拦截本机模拟快照构造监控响应，未连接交易账户。首次创建第二页时报 `Please use browser.new_context()`，改为显式创建隔离上下文后，检查了推送期间历史分页和输入保持不变、按序号回看、缺失记录提示，以及第 40 条以内按收盘边界回看第 24 条。
-- [交互录像](screens/walkthrough.mp4)为 Chromium 151 捕获的 138 张变化帧，按时间戳保持画面，编码为 H.264、1440 × 900、30 fps、647 帧、21.566667 秒，无音轨。SHA-256 为 `51E8AD64078218D35FDC97A588D542760A529EF21AEB1A81D5597806D0F191A5`。抽查 12 个时间点，6.5 秒为历史第 28 次决策，16 秒的卖单分配为 1.50 和 0.33 HYPE 两个批次。脚本核对第 26 次决策保持固定时最新序号从 52 到 53，再恢复跟随。抽帧无法证明显示器逐帧流畅度。
-
-在已构建的 Windows 项目根目录运行 `python -B tools/package.py`。脚本按白名单生成 `dist/hype-grid-source.zip`、`dist/hype-grid-windows-x64.zip` 和 `dist/SHA256SUMS.txt`，比较内嵌 JS、CSS、首页和第三方声明，逐项读回 ZIP，独立解压运行 `demo --once`。校验和文件在包外，重打包后按当次文件校验。
-
-## 独立解压检查
-
-回归时又运行了 `python -B tools/check.py --reference --browser`。在 `target/` 下分别创建随机空目录解压两份归档，未共用原工程的构建目录或 `node_modules`。校验两份归档的共同文件逐字节一致，源码清单与 `git ls-files --cached --others --exclude-standard -z` 一致。以下为 19:57 打包后的检查，后续校正文档时以程序、源码和资源字节一致为复用条件。
-
-- Windows 包无参数启动前确认 8787 空闲。首页、嵌入页、JS、CSS、许可和快照均返回 200，默认 5 秒后序号从 48 到 49。结束自有测试进程并核对端口释放。在另一副本中执行 `hype-grid.exe replay <本地样本> --once`，再加 `--stress`，每档各跑两遍。三天共六组，重启前后每组输出字节相同，超额与[回放表](replay.md)一致。离线查询第 46 至 48 条前后主库哈希不变。将临时模拟库第 47 条摘要改成全零后，查询退出码 1，标准输出为空。
-- 源码包使用已缓存依赖，依次运行 `cargo run --offline --locked --no-default-features --example core -j 2`、`npm --prefix web ci --offline --no-audit --no-fund`、`npm --prefix web --offline run build` 和 `cargo build --offline --locked --features ui -j 2`。npm 提示 `esbuild@0.28.2` 的安装脚本未列入 `allowScripts`，未变更系统许可。重建的首页、JS 和 CSS 与发行程序内嵌字节一致。独立调试构建运行两次 `demo --once`，均为第 144 条、14 笔模拟成交、53,825 字节，输出完全一致。未做跨机器构建或可执行文件逐字节重现。
+[当日完整资料与审计记录](https://github.com/YHlorra/hype-grid/tree/b73ee01d72a3eded4ad75ede991639321c471a9f/docs)保留原稿与 Go 参考文件的散列、协议原文出处、上游源码核对、资金故障和测量明细。运行与异常处置见[操作指南](operations.md)，只读接入见[接口说明](api.md)。

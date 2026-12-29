@@ -1,0 +1,27 @@
+name: Check
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  offline:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Prepare build and browser dependencies
+        run: |
+          rustup component add rustfmt clippy
+          cargo fetch --locked
+          npm --prefix web ci
+          python -m pip install playwright==1.62.0
+          python -m playwright install --with-deps chromium
+      - name: Check public sources and run isolated simulations
+        run: python -B tools/check.py --browser

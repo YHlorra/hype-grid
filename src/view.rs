@@ -12,6 +12,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
+pub(crate) const SNAPSHOT_WINDOW: usize = 160;
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Summary {
@@ -133,30 +135,45 @@ fn allocation(ledger: &Ledger, order: &Order) -> Option<Value> {
 pub fn orders(l: &Ledger, live: Option<(u64, &[String])>) -> Vec<Value> {
     let mut active = l.active().collect::<Vec<_>>();
     active.sort_by_key(|o| o.price);
-    active.into_iter().enumerate().map(|(i, o)| {
-        let status = match o.phase {
-            Phase::Cancelling => "撤单中",
-            _ if live.is_some_and(|(_, pending)| pending.contains(&o.id)) => "待撤 · 未确认",
-            Phase::Open if o.filled > D::ZERO => if live.is_some() { "部分成交" } else { "模拟部分成交" },
-            Phase::Open => if live.is_some() { "在簿" } else { "模拟在簿" },
-            Phase::Prepared => "待发",
-            _ => "待核实",
-        };
-        let purpose = match o.purpose {
-            Purpose::Grid => "动态网格",
-            Purpose::Pair => "成交配对",
-            Purpose::Remainder => "余量补挂",
-        };
-        let id = live.map_or_else(|| o.id.clone(), |(seq, _)| format!("#{seq}-{}", i + 1));
-        let mut row = json!({"id":id,"side":o.side,"price":o.price,"qty":o.remaining(),"purpose":purpose,"status":status,"created":o.created});
-        if live.is_some() {
-            row["key"] = json!(format!("{:x}", Sha256::digest(o.id.as_bytes())));
-        }
-        if let Some(details) = allocation(l, o) {
-            row["allocation"] = details;
-        }
-        row
-    }).collect()
+    active
+        .into_iter()
+        .enumerate()
+        .map(|(i, o)| {
+            let (status, on_book) = match o.phase {
+                Phase::Cancelling => ("撤单中", false),
+                _ if live.is_some_and(|(_, pending)| pending.contains(&o.id)) => {
+                    ("待撤 · 未确认", false)
+                }
+                Phase::Open => {
+                    let (open, partial) = if live.is_some() {
+                        ("在簿", "部分成交")
+                    } else {
+                        ("模拟在簿", "模拟部分成交")
+                    };
+                    (if o.filled > D::ZERO { partial } else { open }, true)
+                }
+                Phase::Prepared => ("待发", false),
+                _ => ("待核实", false),
+            };
+            let purpose = match o.purpose {
+                Purpose::Grid => "动态网格",
+                Purpose::Pair => "成交配对",
+                Purpose::Remainder => "余量补挂",
+            };
+            let id = live.map_or_else(|| o.id.clone(), |(seq, _)| format!("#{seq}-{}", i + 1));
+            let mut row = json!({
+                "id": id, "side": o.side, "price": o.price, "qty": o.remaining(),
+                "purpose": purpose, "status": status, "onBook": on_book, "created": o.created
+            });
+            if live.is_some() {
+                row["key"] = json!(format!("{:x}", Sha256::digest(o.id.as_bytes())));
+            }
+            if let Some(details) = allocation(l, o) {
+                row["allocation"] = details;
+            }
+            row
+        })
+        .collect()
 }
 
 pub fn fill(f: &Fill) -> Value {
@@ -259,9 +276,10 @@ impl Frame {
             )
         } else {
             format!(
-                "整点中心越过 {:.3} 或 {:.3}，或步距变化 ≥ 20%",
+                "整点中心越过 {:.3} 或 {:.3}，或步距变化 ≥ {}%",
                 s.center * (1. - s.step),
-                s.center * (1. + s.step)
+                s.center * (1. + s.step),
+                hype_grid::signal::STEP_RESET * 100.
             )
         };
         let summary = Summary::new(seq, s, l, reason);
@@ -289,16 +307,12 @@ impl Frame {
 }
 
 pub fn snapshot(frames: &[Frame], warmup: &[Candle]) -> Option<Value> {
+    let frames = &frames[frames.len().saturating_sub(SNAPSHOT_WINDOW)..];
     let f = frames.last()?;
-    let mut candles = Vec::with_capacity(160);
+    let mut candles = Vec::with_capacity(SNAPSHOT_WINDOW);
     if frames[0].summary.seq == 1 {
-        candles.extend(
-            warmup.iter().skip(
-                warmup
-                    .len()
-                    .saturating_sub(160usize.saturating_sub(frames.len())),
-            ),
-        );
+        let needed = SNAPSHOT_WINDOW - frames.len();
+        candles.extend(&warmup[warmup.len().saturating_sub(needed)..]);
     }
     candles.extend(frames.iter().map(|f| &f.bar));
     Some(f.as_snapshot(
@@ -316,9 +330,38 @@ mod tests {
         ledger::{Due, Limits, Lot, Token},
         market::{QuoteBounds, mainnet_fixture},
         signal::Model,
-        simulation::synthetic,
+        simulation::{Assumption, synthetic},
     };
     use rust_decimal::dec;
+
+    #[test]
+    fn snapshot_keeps_the_latest_decisions_and_only_backfills_the_first_window() {
+        let mut engine = Simulation::demo(Assumption::Normal);
+        let warmup: Vec<_> = (0..WARMUP as u64).map(synthetic).collect();
+        for bar in &warmup {
+            engine.advance(bar.clone()).unwrap();
+        }
+        let mut frames = Vec::new();
+        for i in 0..=SNAPSHOT_WINDOW {
+            let bar = synthetic((WARMUP + i) as u64);
+            let change = engine.advance(bar).unwrap().unwrap();
+            frames.push(Frame::project(&engine, &change, i as u64 + 1, "test").unwrap());
+        }
+        let first = snapshot(&frames[..1], &warmup).unwrap();
+        assert_eq!(first["candles"].as_array().unwrap().len(), 160);
+        assert_eq!(first["timeline"].as_array().unwrap().len(), 1);
+        assert_eq!(
+            first["candles"][0]["t"],
+            warmup[WARMUP - SNAPSHOT_WINDOW + 1].start
+        );
+        let later = snapshot(&frames[1..2], &warmup).unwrap();
+        assert_eq!(later["candles"].as_array().unwrap().len(), 1);
+        frames[0].fills.push(json!({"time": 0}));
+        let latest = snapshot(&frames, &warmup).unwrap();
+        assert_eq!(latest["timeline"][0]["seq"], 2);
+        assert_eq!(latest["candles"][0]["t"], frames[1].bar.start);
+        assert_eq!(latest, snapshot(&frames[1..], &[]).unwrap());
+    }
 
     #[test]
     fn displayed_sell_floor_rounds_up_like_market() {
@@ -385,9 +428,14 @@ mod tests {
                 },
             )
             .unwrap();
+        assert_eq!(orders(&ledger, None)[0]["onBook"], false);
         ledger.dispatch_checked(&id, &a).unwrap();
+        assert_eq!(orders(&ledger, Some((1, &[])))[0]["onBook"], false);
         ledger.ack(&id, 927364827).unwrap();
         let first = &orders(&ledger, Some((1, &[])))[0];
+        assert_eq!(first["status"], "在簿");
+        assert_eq!(first["onBook"], true);
+        assert_eq!(orders(&ledger, None)[0]["onBook"], true);
         assert_eq!(
             first["allocation"],
             json!({"qty":"1.0004", "feeReserve":"0.0004", "minPrice":"111.15",
@@ -415,6 +463,11 @@ mod tests {
             )
             .unwrap();
         let second = &orders(&ledger, Some((2, &[])))[0];
+        assert_eq!(second["status"], "部分成交");
+        assert_eq!(second["onBook"], true);
+        let simulated = &orders(&ledger, None)[0];
+        assert_eq!(simulated["status"], "模拟部分成交");
+        assert_eq!(simulated["onBook"], true);
         assert_ne!(first["id"], second["id"]);
         assert!(first["key"].is_string() && first["key"] == second["key"]);
         assert_eq!(
@@ -425,5 +478,14 @@ mod tests {
         for private in [&id[..], "private-", "927364827", "source", "oid"] {
             assert!(!second.to_string().contains(private));
         }
+        let queued = &orders(&ledger, Some((3, std::slice::from_ref(&id))))[0];
+        assert_eq!(queued["status"], "待撤 · 未确认");
+        assert_eq!(queued["onBook"], false);
+        ledger.cancel(&id, 927364827).unwrap();
+        let cancelling = &orders(&ledger, Some((4, std::slice::from_ref(&id))))[0];
+        assert_eq!(cancelling["status"], "撤单中");
+        assert_eq!(cancelling["onBook"], false);
+        ledger.terminal(&id, 927364827, dec!(0.75)).unwrap();
+        assert_eq!(orders(&ledger, Some((5, &[])))[0]["onBook"], false);
     }
 }

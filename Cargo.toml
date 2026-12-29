@@ -6,6 +6,9 @@ rust-version = "1.89"
 description = "Self-hosted spot grid engine with deterministic H signals and a local order ledger"
 license = "MIT"
 
+[lints.rust]
+unsafe_code = "forbid"
+
 [dependencies]
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["float_roundtrip"] }

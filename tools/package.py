@@ -1,46 +1,75 @@
-"""Package inspected sources and a local Windows release. Never upload anything."""
+"""Inspect the public file set and build local archives without publishing them."""
 import hashlib
 import json
+from pathlib import Path
 import re
 import subprocess
 import sys
 import tempfile
+from urllib.parse import unquote, urlsplit
 import zipfile
-from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / 'dist'
 BIN = ROOT / 'target/release/hype-grid.exe'
-FILES = ['.gitignore', 'AGENTS.md', 'Cargo.toml', 'Cargo.lock', 'LICENSE', 'THIRD_PARTY_NOTICES.txt',
-         'README.md', 'README.zh-CN.md', 'BLOCKED.md', 'PROGRESS.md', 'web/index.html', 'web/package.json',
-         'web/package-lock.json', 'web/vite.config.ts', 'web/tsconfig.json', 'signer/.gitignore',
-         'signer/requirements.txt', 'signer/bridge.py', 'signer/test_bridge.py', 'examples/config.example.json']
-PATTERNS = ['src/**/*.rs', 'tests/*.rs', 'examples/*.rs', 'examples/workbench/*.py', 'web/src/*.tsx',
-            'web/src/*.css', 'web/src/*.ts', 'tools/*.py', 'tools/*.ps1', 'docs/*.md', 'docs/build-in-public/*.md',
-            'docs/screens/*.png', 'docs/screens/walkthrough.mp4']
+FILES = ['.gitignore', '.github/workflows/check.yml', 'AGENTS.md', 'Cargo.toml', 'Cargo.lock',
+         'LICENSE', 'THIRD_PARTY_NOTICES.txt', 'README.md', 'README.zh-CN.md', 'docs/api.md',
+         'docs/operations.md', 'docs/run-log.md', 'docs/build-in-public.md', 'docs/screens/walkthrough.mp4',
+         'web/index.html', 'web/package.json', 'web/package-lock.json', 'web/vite.config.ts',
+         'web/tsconfig.json', 'web/design.ts', 'web/lint.test.mjs', 'web/src/tokens.ts', 'signer/.gitignore',
+         'signer/requirements.txt', 'signer/bridge.py', 'signer/test_bridge.py', 'examples/config.example.json',
+         'examples/reference.json', 'examples/reference/mod.rs']
+PATTERNS = ['src/**/*.rs', 'tests/*.rs', 'examples/*.rs', 'examples/workbench/*.py', 'web/src/**/*.tsx',
+            'web/src/**/*.css', 'web/src/**/*.ts', 'tools/*.py', 'tools/*.ps1', 'docs/screens/*.png']
 
 
 def digest(data):
     return hashlib.sha256(data).hexdigest()
 
 
+def inspect_file(path, files):
+    name = path.relative_to(ROOT).as_posix()
+    assert path.resolve() == path and path.is_file() and not path.is_symlink(), name
+    assert not set(path.parts) & {'.research-cache', 'live-state', '.env', 'runtime', 'node_modules', 'grant.json', 'live.json'}, name
+    data = path.read_bytes()
+    if path.suffix in {'.png', '.mp4', '.exe'}:
+        return data
+    text = data.decode('utf-8')
+    assert not re.search(r'(?i)(?:[a-z]:[\\/](?:Users|Desktop)[\\/]|BEGIN [A-Z ]*PRIVATE KEY|0x[0-9a-f]{64}\b)', text), f'{name}: check private material'
+    if path.suffix == '.py':
+        compile(data, name, 'exec')
+    if path.suffix == '.md':
+        for target in re.findall(r'(?:\]\(|^\[[^\]]+\]:\s+)([^)\s]+)', text, re.M):
+            url = urlsplit(target)
+            if url.scheme in {'http', 'https', 'mailto'} or target.startswith('#'):
+                continue
+            assert not url.scheme and not url.netloc, (name, target)
+            other = (path.parent / unquote(url.path)).resolve()
+            assert other.is_relative_to(ROOT) and other.relative_to(ROOT).as_posix() in files, f'{name}: missing package link {target}'
+    return data
+
+
+def sources():
+    if not __debug__:
+        raise RuntimeError('Python assertions must be enabled')
+    files = {name: ROOT / name for name in FILES}
+    for pattern in PATTERNS:
+        paths = sorted(ROOT.glob(pattern))
+        assert paths, pattern
+        files.update((p.relative_to(ROOT).as_posix(), p) for p in paths)
+    if (ROOT / '.git').exists():
+        paths = subprocess.check_output(['git', 'ls-files', '-z', '--cached'], cwd=ROOT, timeout=15)
+        tracked = {name for name in paths.decode().split('\0') if name and (ROOT / name).exists()}
+        unexpected = (files.keys() - tracked - set(FILES)) | (tracked - files.keys())
+        assert not unexpected, f'Check untracked sources or package scope: {sorted(unexpected)}'
+    return files
+
+
 def package(name, files):
     archive = OUT / ('hype-grid-' + name + '.zip')
     with zipfile.ZipFile(archive, 'w', zipfile.ZIP_DEFLATED, compresslevel=9) as z:
         for filename, path in sorted(files.items()):
-            assert path.resolve().is_relative_to(ROOT) and path.is_file() and not path.is_symlink(), path
-            assert not set(path.parts) & {'.research-cache', 'live-state', '.env', 'runtime', 'node_modules', 'grant.json', 'live.json'}
-            data = path.read_bytes()
-            if path.suffix not in {'.png', '.mp4', '.exe'}:
-                text = data.decode('utf-8')
-                assert not re.search(r'(?i)(?:[a-z]:[\\/](?:Users|Desktop)[\\/]|BEGIN [A-Z ]*PRIVATE KEY|0x[0-9a-f]{64}\b)',text), filename
-                if path.suffix == '.md':
-                    for target in re.findall(r'\]\(([^)\s]+)\)', text):
-                        if ':' in target or target.startswith('#'):
-                            continue
-                        other = (path.parent / target.split('#')[0]).resolve()
-                        assert other.is_relative_to(ROOT) and other.exists(), (filename, target)
-            z.writestr('hype-grid/' + filename, data)
+            z.writestr('hype-grid/' + filename, inspect_file(path, files))
     with zipfile.ZipFile(archive) as z:
         assert z.testzip() is None and len(z.namelist()) == len(files)
         for filename, path in files.items():
@@ -54,19 +83,12 @@ def main():
         raise SystemExit('Run on Windows x64 with assertions enabled')
     OUT.mkdir(exist_ok=True)
     subprocess.run([sys.executable, '-B', 'tools/licenses.py', '--check'], cwd=ROOT, check=True)
-    sources = {name: ROOT / name for name in FILES}
-    for pattern in PATTERNS:
-        paths = sorted(ROOT.glob(pattern))
-        assert paths, pattern
-        sources.update((p.relative_to(ROOT).as_posix(), p) for p in paths)
+    files = sources()
     exe = BIN.read_bytes()
-    for item in ['web/dist/assets/app.js', 'web/dist/assets/app.css', 'web/dist/index.html','THIRD_PARTY_NOTICES.txt']:
+    for item in ['web/dist/assets/app.js', 'web/dist/assets/app.css', 'web/dist/index.html', 'THIRD_PARTY_NOTICES.txt']:
         assert (ROOT / item).read_bytes() in exe, 'Rebuild the executable with --features ui'
-    source = package('source', sources)
-    # Keep the referenced examples, reports and source links navigable offline.
-    bundle = sources.copy()
-    bundle['hype-grid.exe'] = BIN
-    windows = package('windows-x64', bundle)
+    source = package('source', files)
+    windows = package('windows-x64', {**files, 'hype-grid.exe': BIN})
     with tempfile.TemporaryDirectory(dir=ROOT / 'target') as d:
         with zipfile.ZipFile(windows) as z:
             z.extractall(d)

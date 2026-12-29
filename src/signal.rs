@@ -1,7 +1,7 @@
 //! H 1.0 decision semantics. Floating point is confined to the reference
 //! indicators. Only integer milliticks cross the execution boundary.
 use crate::{
-    HOUR_MS, WARMUP,
+    CHECKPOINT_BARS, HOUR_MS, MAX_CHECKPOINT_AGE_MS, WARMUP,
     candle::{Candle, DataError, Hour},
     crash::CrashReference,
 };
@@ -9,6 +9,27 @@ use rust_decimal::{Decimal, prelude::ToPrimitive};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::VecDeque;
+
+const EMA_HOURS: usize = 12;
+const ATR_HOURS: usize = 14;
+const BAND_HOURS: usize = 20;
+const BAND_RESUM_INTERVAL: usize = 320;
+const EFFICIENCY_HOURS: usize = 12;
+const SLOPE_HOURS: usize = 3;
+const CHANNEL_BARS: usize = 12;
+const RANGE_BARS: usize = 12;
+const DECAY_BARS: usize = 4;
+const RANGE_ER: f64 = 0.35;
+const DECAY_ER: f64 = 0.45;
+const TREND_ER: f64 = 0.55;
+const TREND_SLOPE_ATR: f64 = 0.75;
+const ATR_STEP: f64 = 0.92;
+const STEP_BOUNDS: (f64, f64) = (0.011, 0.036);
+pub const STEP_RESET: f64 = 0.20;
+pub const LEVELS: usize = 4;
+const PRICE_DIGITS: u32 = 3;
+const PRICE_STEP: f64 = 1. / 10_u32.pow(PRICE_DIGITS) as f64;
+const TICK_EPSILON: f64 = 1e-9;
 
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
@@ -50,8 +71,8 @@ pub struct Signal {
     pub bb_lower: f64,
     pub bb_upper: f64,
     pub er: f64,
-    pub bids: [Decimal; 4],
-    pub asks: [Decimal; 4],
+    pub bids: [Decimal; LEVELS],
+    pub asks: [Decimal; LEVELS],
     pub edge: f64,
     pub since: i64,
     pub safe: u64,
@@ -72,7 +93,7 @@ fn efficiency(prices: &[f64]) -> f64 {
 fn range(prices: &[f64], step: f64) -> bool {
     let lo = prices.iter().copied().fold(f64::INFINITY, f64::min);
     let hi = prices.iter().copied().fold(0., f64::max);
-    if prices.len() != 12 || hi < lo * (1. + step) || efficiency(prices) > 0.35 {
+    if prices.len() != RANGE_BARS || hi < lo * (1. + step) || efficiency(prices) > RANGE_ER {
         return false;
     }
     let mid = (lo + hi) / 2.;
@@ -108,7 +129,7 @@ impl Guard {
     ) -> Reason {
         let p = now.px();
         if trend != 0 && trend != self.side {
-            let prior = history.iter().rev().take(12);
+            let prior = history.iter().rev().take(CHANNEL_BARS);
             let edge = if trend < 0 {
                 prior.map(|b| b.low).min()
             } else {
@@ -127,7 +148,7 @@ impl Guard {
         if self.side == 0 {
             return Reason::None;
         }
-        if self.prices.len() == 12 {
+        if self.prices.len() == RANGE_BARS {
             self.prices.remove(0);
         }
         self.prices.push(p);
@@ -148,11 +169,11 @@ impl Guard {
         }
         let mut reason = Reason::None;
         if self.stage == Stage::Confirmed {
-            let mut prices = [p; 5];
-            for (i, b) in history.iter().rev().take(4).enumerate() {
-                prices[3 - i] = b.px();
+            let mut prices = [p; DECAY_BARS + 1];
+            for (i, b) in history.iter().rev().take(DECAY_BARS).enumerate() {
+                prices[DECAY_BARS - 1 - i] = b.px();
             }
-            if efficiency(&prices) <= 0.45 || (p - prices[0]) * f64::from(self.side) < 0. {
+            if efficiency(&prices) <= DECAY_ER || (p - prices[0]) * f64::from(self.side) < 0. {
                 self.stage = Stage::Watch;
                 reason = Reason::Decay;
             }
@@ -185,46 +206,48 @@ fn indicators(hours: &VecDeque<Hour>, start: i64) -> Result<Indicators, DataErro
     let mut ema = 0.;
     let mut atr = 0.;
     let mut total = 0.;
-    let mut centers = [0.; 4];
-    let mut prices = [0.; 20];
+    let mut centers = [0.; SLOPE_HOURS + 1];
+    let mut prices = [0.; BAND_HOURS];
     let mut prev = None;
     let mut n = 0;
     for h in hours.iter().filter(|h| h.time - HOUR_MS >= start) {
         let c = h.close;
         let last = prev.replace(c).unwrap_or(c);
         let tr = h.high.max(last) - h.low.min(last);
-        ema = match n {
-            0..=10 => ema + c,
-            11 => (ema + c) / 12.,
-            _ => (2.0_f64 / 13.).mul_add(c, (1. - 2. / 13.) * ema),
+        const ALPHA: f64 = 2. / (EMA_HOURS + 1) as f64;
+        ema = match n + 1 {
+            EMA_HOURS => (ema + c) / EMA_HOURS as f64,
+            count if count < EMA_HOURS => ema + c,
+            _ => ALPHA.mul_add(c, (1. - ALPHA) * ema),
         };
-        atr = match n {
-            0..=12 => atr + tr,
-            13 => (atr + tr) / 14.,
-            _ => (13. * atr + tr) / 14.,
+        atr = match n + 1 {
+            ATR_HOURS => (atr + tr) / ATR_HOURS as f64,
+            count if count < ATR_HOURS => atr + tr,
+            _ => ((ATR_HOURS - 1) as f64 * atr + tr) / ATR_HOURS as f64,
         };
-        centers[n % 4] = ema;
-        total = total - prices[n % 20] + c;
-        prices[n % 20] = c;
+        centers[n % centers.len()] = ema;
+        total = total - prices[n % BAND_HOURS] + c;
+        prices[n % BAND_HOURS] = c;
         n += 1;
-        if n % 320 == 0 {
-            total = (0..20).map(|i| prices[(n + i) % 20]).sum();
+        if n % BAND_RESUM_INTERVAL == 0 {
+            total = (0..BAND_HOURS).map(|i| prices[(n + i) % BAND_HOURS]).sum();
         }
     }
-    if n < 20 {
+    if n < BAND_HOURS {
         return Err(DataError::Warmup);
     }
-    prices.rotate_left(n % 20);
-    let mean = total / 20.;
-    let sigma = (prices.iter().map(|p| (p - mean) * (p - mean)).sum::<f64>() / 20.).sqrt();
+    prices.rotate_left(n % BAND_HOURS);
+    let mean = total / BAND_HOURS as f64;
+    let sigma =
+        (prices.iter().map(|p| (p - mean) * (p - mean)).sum::<f64>() / BAND_HOURS as f64).sqrt();
     let (lower, upper) = (mean - 2. * sigma, mean + 2. * sigma);
-    let er = efficiency(&prices[7..]);
-    let close = prices[19];
-    let step = (0.92 * atr / close)
+    let er = efficiency(&prices[BAND_HOURS - EFFICIENCY_HOURS - 1..]);
+    let close = prices[BAND_HOURS - 1];
+    let step = (ATR_STEP * atr / close)
         .max((upper - lower) / 2. / (4. * ema))
-        .clamp(0.011, 0.036);
-    let slope = ema - centers[n % 4];
-    let direction = if er >= 0.55 && slope.abs() >= 0.75 * atr {
+        .clamp(STEP_BOUNDS.0, STEP_BOUNDS.1);
+    let slope = ema - centers[n % centers.len()];
+    let direction = if er >= TREND_ER && slope.abs() >= TREND_SLOPE_ATR * atr {
         if slope > 0. { 1 } else { -1 }
     } else {
         0
@@ -240,13 +263,19 @@ fn indicators(hours: &VecDeque<Hour>, start: i64) -> Result<Indicators, DataErro
     })
 }
 
-fn levels(center: f64, step: f64) -> Result<([Decimal; 4], [Decimal; 4]), DataError> {
-    let mut bids = [Decimal::ZERO; 4];
+fn levels(center: f64, step: f64) -> Result<([Decimal; LEVELS], [Decimal; LEVELS]), DataError> {
+    let mut bids = [Decimal::ZERO; LEVELS];
     let mut asks = bids;
-    for i in 0..4 {
+    for i in 0..LEVELS {
         let factor = (1. + step).powi(i as i32 + 1);
-        bids[i] = Decimal::new(((center / factor) / 0.001 + 1e-9).floor() as i64, 3);
-        asks[i] = Decimal::new(((center * factor) / 0.001 - 1e-9).ceil() as i64, 3);
+        bids[i] = Decimal::new(
+            ((center / factor) / PRICE_STEP + TICK_EPSILON).floor() as i64,
+            PRICE_DIGITS,
+        );
+        asks[i] = Decimal::new(
+            ((center * factor) / PRICE_STEP - TICK_EPSILON).ceil() as i64,
+            PRICE_DIGITS,
+        );
         if bids[i] <= Decimal::ZERO
             || bids[i] >= asks[i]
             || (i > 0 && (bids[i] >= bids[i - 1] || asks[i] <= asks[i - 1]))
@@ -290,7 +319,7 @@ impl DecisionState {
         let reset = first
             || hourly
                 && self.grid.is_none_or(|(c, s)| {
-                    (x.center / c - 1.).abs() >= s || (x.step / s - 1.).abs() >= 0.2
+                    (x.center / c - 1.).abs() >= s || (x.step / s - 1.).abs() >= STEP_RESET
                 });
         let prev = self.guard.side;
         let reason = if let Some((_, step)) = self.grid {
@@ -366,7 +395,7 @@ impl Model {
     pub fn new(market: impl Into<String>) -> Self {
         Self {
             market: market.into(),
-            history: VecDeque::with_capacity(WARMUP + 1),
+            history: VecDeque::with_capacity(CHECKPOINT_BARS),
             hours: VecDeque::with_capacity(WARMUP / 2 + 1),
             state: DecisionState::default(),
         }
@@ -411,7 +440,7 @@ impl Model {
             }
             self.state = next;
         }
-        if self.history.len() > WARMUP {
+        if self.history.len() >= CHECKPOINT_BARS {
             self.history.pop_front();
         }
         self.history.push_back(bar);
@@ -448,7 +477,7 @@ impl Model {
         history: &[Candle],
         now: i64,
     ) -> Result<Self, DataError> {
-        if bytes.len() > 16384 || history.len() != WARMUP + 1 {
+        if bytes.len() > 16384 || history.len() != CHECKPOINT_BARS {
             return Err(DataError::Checkpoint);
         }
         let ck: Checkpoint = serde_json::from_slice(bytes).map_err(|_| DataError::Checkpoint)?;
@@ -468,7 +497,7 @@ impl Model {
         {
             return Err(DataError::Checkpoint);
         }
-        if now - last.close_ms > 72 * HOUR_MS {
+        if now - last.close_ms > MAX_CHECKPOINT_AGE_MS {
             return Err(DataError::Gap);
         }
         Ok(model)

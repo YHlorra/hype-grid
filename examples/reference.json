@@ -1,0 +1,20 @@
+[
+  {
+    "day": "2026-10-09",
+    "start": 1791504000000,
+    "bars": "dfe1efc9175b0d62144b06bdb0d7eeb8da4eec61a4e87afa2f65aad208baddad",
+    "oracle": "dfdc7bbda22d25ba93689747fdef631faad91b9292152122760df77f6f9b1189"
+  },
+  {
+    "day": "2026-10-29",
+    "start": 1793232000000,
+    "bars": "fe76925b162fdc38f8c259683602bcc8c0e0145b206c6ce731cfe1f598205e83",
+    "oracle": "13fe582d73dd825a4007b1b23200531dff3bc97dcfc3a8008cf879ccc709507e"
+  },
+  {
+    "day": "2026-11-14",
+    "start": 1794614400000,
+    "bars": "057f68d1e11afa64e6a184df25e1ade68546e47d59cd62f54f6b8cca6888aaa5",
+    "oracle": "67fc7125153e2b26681b833830d3be014b1c9ff26f2a8391de5574e714d8e67c"
+  }
+]

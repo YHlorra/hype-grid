@@ -4,9 +4,10 @@ import {
   CandlestickSeries, ColorType, CrosshairMode, HistogramSeries, LineSeries, LineStyle,
   createChart, createSeriesMarkers, type AutoscaleInfo, type IPriceLine, type SeriesMarker, type Time, type UTCTimestamp,
 } from 'lightweight-charts'
-import { closeTime, eventLabel, number, price, utc, type Snapshot } from './model'
+import { BAR_MS, BAR_MINUTES, PRICE_DIGITS, PRICE_STEP, closeTime, decisionEvent, isOnBook, number, price, utc, type Snapshot } from './model'
+import { breakpoint, color as palette, plot, px as sizes } from './tokens'
 
-const buy = '#37c9a3', sell = '#fa7584', amber = '#f6bd63', blue = '#91adff'
+const { buy, sell, warning, accent } = palette
 const time = (ms: number) => (ms / 1000) as UTCTimestamp
 const layers = { plan: '计划', orders: '在簿', cost: '成本', events: '成交与决策' }
 type Layer = keyof typeof layers
@@ -15,30 +16,30 @@ function makeChart(host: HTMLDivElement) {
   const chart = createChart(host, {
     autoSize: true,
     layout: {
-      background: { type: ColorType.Solid, color: '#101419' }, textColor: '#98a6b7',
-      fontFamily: 'Consolas, monospace', fontSize: 12, attributionLogo: false,
+      background: { type: ColorType.Solid, color: palette.bg }, textColor: palette.axis,
+      fontFamily: plot.fontFamily, fontSize: sizes.small, attributionLogo: false,
     },
     localization: { locale: 'zh-CN', timeFormatter: (t: Time) => utc(Number(t) * 1000) + ' UTC' },
-    grid: { vertLines: { color: '#1c222a' }, horzLines: { color: '#202731' } },
-    crosshair: { mode: CrosshairMode.Normal, vertLine: { color: '#8493a8' }, horzLine: { color: '#8493a8' } },
-    rightPriceScale: { borderColor: '#29313b', entireTextOnly: true, scaleMargins: { top: 0.09, bottom: 0.22 } },
-    timeScale: { timeVisible: true, secondsVisible: false, fixLeftEdge: true, borderColor: '#29313b', rightOffset: 5 },
+    grid: { vertLines: { color: palette.gridX }, horzLines: { color: palette.gridY } },
+    crosshair: { mode: CrosshairMode.Normal, vertLine: { color: palette.crosshair }, horzLine: { color: palette.crosshair } },
+    rightPriceScale: { borderColor: palette.line, entireTextOnly: true, scaleMargins: plot.scaleMargins },
+    timeScale: { timeVisible: true, secondsVisible: false, fixLeftEdge: true, borderColor: palette.line, rightOffset: plot.rightOffset },
     handleScroll: { vertTouchDrag: false, horzTouchDrag: true, pressedMouseMove: true, mouseWheel: true },
     handleScale: { mouseWheel: true, pinch: true, axisPressedMouseMove: true },
   })
   const candles = chart.addSeries(CandlestickSeries, {
     upColor: buy, downColor: sell, borderVisible: false, wickUpColor: buy, wickDownColor: sell,
-    priceFormat: { type: 'price', precision: 3, minMove: 0.001 },
+    priceFormat: { type: 'price', precision: PRICE_DIGITS, minMove: PRICE_STEP },
     priceLineStyle: LineStyle.Dotted,
   })
   const volume = chart.addSeries(HistogramSeries, {
     priceScaleId: 'volume', priceFormat: { type: 'volume' }, lastValueVisible: false, priceLineVisible: false,
   })
-  volume.priceScale().applyOptions({ scaleMargins: { top: 0.86, bottom: 0 } })
+  volume.priceScale().applyOptions({ scaleMargins: plot.volumeMargins })
   const markers = createSeriesMarkers(candles)
   const axis = chart.timeScale()
   // Tick text is cached by time. Refresh only when a bar centre crosses the label margin.
-  const margin = 20 // half of HH:mm at 12px, including a little padding
+  const margin = plot.timeInset
   let previousEdges = ''
   const refreshEdges = () => {
     const inset = margin + axis.options().barSpacing / 2
@@ -56,7 +57,8 @@ function makeChart(host: HTMLDivElement) {
   const reset = () => {
     chart.priceScale('right').applyOptions({ autoScale: true })
     const n = candles.data().length
-    if (n) chart.timeScale().setVisibleLogicalRange({ from: Math.max(0, n - Math.max(20, Math.floor(host.clientWidth / 11))), to: n + 4 })
+    const count = Math.max(plot.minimumBars, Math.floor(host.clientWidth / plot.barWidth))
+    if (n) axis.setVisibleLogicalRange({ from: Math.max(0, n - count), to: n - 1 + plot.rightOffset })
   }
   return { chart, candles, volume, markers, reset, formatter: candles.priceFormatter() }
 }
@@ -70,7 +72,7 @@ function annotations(data: Snapshot, narrow: boolean) {
     if (!times.has(ts)) return false
     labels.set(ts, [...(labels.get(ts) ?? []), text])
     if (narrow && group) {
-      if (ts - (lastMarker.get(group) ?? -Infinity) < 4 * 1_800_000) return false
+      if (ts - (lastMarker.get(group) ?? -Infinity) < plot.markerBars * BAR_MS) return false
       lastMarker.set(group, ts)
     }
     markers.push(marker)
@@ -80,23 +82,22 @@ function annotations(data: Snapshot, narrow: boolean) {
     const ts = closeTime(fill.time, data.mode === 'live'), isBuy = fill.side === 'buy'
     add(ts, `${isBuy ? '买入' : '卖出'} ${number(fill.qty)} @ ${price(fill.price)}`, {
       time: time(ts), position: isBuy ? 'atPriceBottom' : 'atPriceTop', price: +fill.price,
-      shape: isBuy ? 'arrowUp' : 'arrowDown', color: isBuy ? buy : sell, size: 1.1,
+      shape: isBuy ? 'arrowUp' : 'arrowDown', color: isBuy ? buy : sell, size: plot.fillSize,
     }, fill.side)
   }
   let lastLabel = -Infinity
   data.timeline.forEach((entry, i, rows) => {
     // Compare the first snapshot of each close with the state immediately before it.
     if (data.monitor && rows[i - 1]?.time === entry.time) return
-    const event = eventLabel(entry, rows[i - 1])
+    const event = decisionEvent(entry, rows[i - 1])
     if (!event) return
-    const rebuild = event === '重建网格'
-    const title = data.monitor && rebuild ? '重建信号' : event
-    const critical = entry.halted !== !!rows[i - 1]?.halted || title.includes('解除')
-    const group = critical ? undefined : rebuild ? 'rebuild' : entry.side ? `guard-${entry.side}` : title
-    const showLabel = !rebuild && entry.time - lastLabel >= 6 * 1_800_000
+    const rebuild = event.kind === 'rebuild'
+    const title = data.monitor && rebuild ? '重建信号' : event.label
+    const group = event.kind === 'critical' ? undefined : rebuild ? 'rebuild' : entry.side ? `guard-${entry.side}` : title
+    const showLabel = !rebuild && entry.time - lastLabel >= plot.labelBars * BAR_MS
     const drawn = add(entry.time, title, {
       time: time(entry.time), position: 'aboveBar', shape: rebuild ? 'circle' : 'square',
-      color: rebuild ? blue : amber, size: 0.6,
+      color: rebuild ? accent : warning, size: plot.eventSize,
       text: showLabel ? title : '',
     }, group)
     if (drawn && showLabel) lastLabel = entry.time
@@ -121,7 +122,9 @@ export function Chart({ data, onPick }: { data: Snapshot; onPick: (time: number)
     api.current = instance
     instance.chart.subscribeCrosshairMove(e => setHover(e.time ? Number(e.time) * 1000 : undefined))
     instance.chart.subscribeClick(e => { if (e.time) pick(Number(e.time) * 1000) })
-    const size = new ResizeObserver(([entry]) => setNarrow(entry.contentRect.width <= 620))
+    const size = new ResizeObserver(([entry]) => {
+      if (entry) setNarrow(entry.contentRect.width <= breakpoint.mobile)
+    })
     size.observe(host.current!)
     return () => { size.disconnect(); instance.chart.remove(); api.current = null }
   }, [])
@@ -132,8 +135,8 @@ export function Chart({ data, onPick }: { data: Snapshot; onPick: (time: number)
     const prev = previous.at(-1)?.time
     const last = bars.at(-1)
     const ohlc = (b: typeof bars[number]) => ({ time: time(b.T + 1), open: +b.o, high: +b.h, low: +b.l, close: +b.c })
-    const histogram = (b: typeof bars[number]) => ({ time: time(b.T + 1), value: +b.v, color: +b.c >= +b.o ? '#205045' : '#5d333f' })
-    if (last && prev != null && time(last.t) === prev && previous.length < 320) {
+    const histogram = (b: typeof bars[number]) => ({ time: time(b.T + 1), value: +b.v, color: +b.c >= +b.o ? palette.volumeUp : palette.volumeDown })
+    if (last && prev != null && time(last.t) === prev && previous.length < plot.maxSeriesBars) {
       candles.update(ohlc(last))
       volume.update(histogram(last))
     } else {
@@ -158,29 +161,29 @@ export function Chart({ data, onPick }: { data: Snapshot; onPick: (time: number)
       if (!(+raw > 0) || !Number.isFinite(+raw)) return
       levels.push(+raw)
       lines.push(candles.createPriceLine({
-        price: +raw, color, title, lineWidth: 1, lineStyle: style,
-        axisLabelVisible: !!title, axisLabelTextColor: '#0c1118',
+        price: +raw, color, title, lineWidth: sizes.hairline, lineStyle: style,
+        axisLabelVisible: !!title, axisLabelTextColor: palette.label,
       }))
     }
     if (visible.plan) {
-      data.signal.bids.forEach(v => line(v, '#2c7768', '', LineStyle.Dashed))
-      data.signal.asks.forEach(v => line(v, '#874654', '', LineStyle.Dashed))
+      data.signal.bids.forEach(v => line(v, palette.bid, '', LineStyle.Dashed))
+      data.signal.asks.forEach(v => line(v, palette.ask, '', LineStyle.Dashed))
     }
-    if (visible.cost) line(data.funds.cost, blue, '成本', LineStyle.LargeDashed)
+    if (visible.cost) line(data.funds.cost, accent, '成本', LineStyle.LargeDashed)
     if (visible.orders) {
       for (const order of data.orders) {
-        if (!/^(?:模拟)?(?:在簿|已挂单|已确认在簿|挂单中|部分成交)$/.test(order.status)) continue
+        if (!isOnBook(order)) continue
         const isBuy = order.side === 'buy'
         const px = +order.price, color = isBuy ? buy : sell
         const distance = Math.abs(px - +data.signal.close)
-        const title = `${isBuy ? '买' : '卖'} ${number(order.qty)}` + (distance / +data.signal.close < .001 ? ` Δ${price(distance)}` : '')
+        const title = `${isBuy ? '买' : '卖'} ${number(order.qty)}` + (distance / +data.signal.close < plot.showDeltaBelow ? ` Δ${price(distance)}` : '')
         levels.push(px)
-        lines.push(candles.createPriceLine({ price: px, color, lineVisible: false, title, axisLabelTextColor: '#0c1118' }))
-        if (!bars.length || order.created > data.signal.closeMs) continue
+        lines.push(candles.createPriceLine({ price: px, color, lineVisible: false, title, axisLabelTextColor: palette.label }))
+        if (!bars[0] || order.created > data.signal.closeMs) continue
         const start = Math.max(closeTime(order.created), bars[0].T + 1)
         const lineSeries = chart.addSeries(LineSeries, {
-          color, lineWidth: 1, lastValueVisible: false, priceLineVisible: false, crosshairMarkerVisible: false,
-          pointMarkersVisible: start === data.signal.closeMs, pointMarkersRadius: 3,
+          color, lineWidth: sizes.hairline, lastValueVisible: false, priceLineVisible: false, crosshairMarkerVisible: false,
+          pointMarkersVisible: start === data.signal.closeMs, pointMarkersRadius: plot.pointRadius,
         })
         const points = [{ time: time(start), value: px }]
         if (start < data.signal.closeMs) points.push({ time: time(data.signal.closeMs), value: px })
@@ -191,13 +194,13 @@ export function Chart({ data, onPick }: { data: Snapshot; onPick: (time: number)
     const labelPrices = [+data.signal.close, ...lines.filter(l => l.options().axisLabelVisible).map(l => l.options().price)]
     candles.applyOptions({
       priceFormat: {
-        type: 'custom', minMove: 0.001, formatter: (value: number) => formatter.format(value),
+        type: 'custom', minMove: PRICE_STEP, formatter: (value: number) => formatter.format(value),
         // Recalculate in CSS pixels on every native tick rebuild, including manual price scaling.
         tickmarksFormatter: (ticks: number[]) => {
           const labels = labelPrices.map(p => candles.priceToCoordinate(p)).filter(y => y != null)
           return ticks.map(p => {
             const y = candles.priceToCoordinate(p)
-            return y != null && labels.some(label => Math.abs(label - y) < 17) ? '' : formatter.format(p)
+            return y != null && labels.some(label => Math.abs(label - y) < plot.labelGap) ? '' : formatter.format(p)
           })
         },
       },
@@ -216,9 +219,9 @@ export function Chart({ data, onPick }: { data: Snapshot; onPick: (time: number)
     }
   }, [data, visible, events, bars])
 
-  return <section className="chart" aria-label="30 分钟 K 线与网格">
+  return <section className="chart" aria-label={`${BAR_MINUTES} 分钟 K 线与网格`}>
     <div className="tools">
-      <strong>30 分钟</strong>
+      <strong>{`${BAR_MINUTES} 分钟`}</strong>
       {(Object.keys(layers) as Layer[]).map(key => <Toggle.Root key={key} className={key}
         pressed={visible[key]} onPressedChange={on => setVisible(v => ({ ...v, [key]: on }))}>
         <i aria-hidden="true" />{key === 'plan' && !data.signal.established ? '候选' : layers[key]}
@@ -239,7 +242,7 @@ export function Chart({ data, onPick }: { data: Snapshot; onPick: (time: number)
     </div>
     <div className="credit">
       <a href="https://www.tradingview.com/" rel="noopener noreferrer" target="_blank">TradingView Lightweight Charts™<wbr /> Copyright (с) 2025 TradingView, Inc.</a>
-      <span>30 分钟 · 点击 K 线回看 · 虚线为快照计划与成本</span>
+      <span>{BAR_MINUTES} 分钟 · 点击 K 线回看 · 虚线为快照计划与成本</span>
     </div>
   </section>
 }

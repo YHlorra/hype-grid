@@ -92,6 +92,27 @@ def exercise(page, base, output, proc):
     print('first_chart_ms', round(1000*(time.perf_counter()-start)), 'canvases', page.locator('.canvas canvas').count())
     assert page.locator('.canvas svg').count() == 0
     assert page.locator('.canvas canvas').count() >= 2
+    assert page.evaluate('''() => {
+      const root = getComputedStyle(document.documentElement)
+      const swatch = document.createElement('span')
+      document.body.append(swatch)
+      try {
+        const colors = ['buy', 'sell'].map(name => {
+          swatch.className = name
+          return getComputedStyle(swatch).color
+        })
+        if (colors[0] === colors[1] || !root.getPropertyValue('--buy') || !root.getPropertyValue('--sell')) return false
+        const missing = new Set(colors)
+        for (const canvas of document.querySelectorAll('.canvas canvas')) {
+          const pixels = canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height).data
+          for (let i = 0; i < pixels.length && missing.size; i += 4) {
+            if (pixels[i+3] === 255) missing.delete(`rgb(${pixels[i]}, ${pixels[i+1]}, ${pixels[i+2]})`)
+          }
+          if (!missing.size) return true
+        }
+        return false
+      } finally { swatch.remove() }
+    }'''), 'semantic colors did not reach the terminal'
     def capture(name, full=False):
         settle()
         assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
@@ -189,6 +210,8 @@ def main():
     parser.add_argument('--release',action='store_true')
     parser.add_argument('--shots', action='store_true', help='save the inspected product states under docs/screens')
     args=parser.parse_args()
+    if not __debug__:
+        parser.error('Python assertions must be enabled')
     exe=ROOT/'target'/('release' if args.release else 'debug')/('hype-grid.exe' if sys.platform=='win32' else 'hype-grid')
     output=ROOT/('docs/screens' if args.shots else 'target/browser')
     output.mkdir(parents=True,exist_ok=True)

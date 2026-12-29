@@ -1,7 +1,7 @@
 //! Deterministic offline venue. A close crossing is observable from the
 //! prefix. Intrabar order, queue position and depth are deliberately unknown.
 use crate::{
-    BAR_MS, HOUR_MS,
+    BAR_INTERVAL, BAR_MS, HOUR_MS,
     candle::{Candle, DataError},
     crash::Circuit,
     ledger::{Due, Fill, Ledger, Limits, Lot, Phase, Risk, Token},
@@ -313,7 +313,7 @@ pub fn synthetic(index: u64) -> Candle {
     let delta = D::new(100 + (index * 37 % 510) as i64, 3);
     Candle {
         market: "@107".into(),
-        interval: "30m".into(),
+        interval: BAR_INTERVAL.into(),
         start,
         end: start + BAR_MS - 1,
         open,

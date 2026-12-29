@@ -1,7 +1,9 @@
 import { useEffect, useRef, useState } from 'react'
 import type { Snapshot, Summary } from './model'
 
-async function get<T>(url: string, signal: AbortSignal): Promise<T> {
+type ReadPath = `/v1/${'snapshot' | 'history'}${'' | `?${string}`}`
+
+async function get<T>(url: ReadPath, signal: AbortSignal): Promise<T> {
   const res = await fetch(url, {
     signal: AbortSignal.any([signal, AbortSignal.timeout(15000)]),
     cache: 'no-store', mode: 'same-origin', redirect: 'error',
@@ -15,18 +17,22 @@ async function snapshot(signal: AbortSignal, seq?: number, close?: number) {
   const query = new URLSearchParams()
   if (seq != null) query.set('seq', String(seq))
   if (close != null) query.set('close', String(close))
-  const data = await get<Snapshot>(`/v1/snapshot${query.size ? `?${query}` : ''}`, signal)
+  const data = await get<Snapshot>(query.size ? `/v1/snapshot?${query}` : '/v1/snapshot', signal)
   const end = data.signal?.closeMs
   if (!Number.isSafeInteger(data.seq) || (seq != null && (close == null ? data.seq !== seq : data.seq > seq))
     || (close != null && end !== close) || !Number.isSafeInteger(end)
     || !data.funds || ![data.orders, data.candles, data.fills, data.timeline, data.signal.bids, data.signal.asks].every(Array.isArray)) {
     throw new Error('快照不完整或序号不符')
   }
-  if (data.mode === 'live' && !Number.isSafeInteger(data.monitor?.observedAt)) throw new Error('缺少实盘快照时间')
+  if (data.mode === 'live') {
+    if (!Number.isSafeInteger(data.monitor?.observedAt)) throw new Error('缺少实盘快照时间')
+  } else if (!['simulation', 'paper'].includes(data.mode) || data.monitor != null) {
+    throw new Error('快照模式异常')
+  }
   data.candles = data.candles.filter(bar => bar.T < end)
   data.fills = data.fills.filter(fill => fill.time <= (data.monitor?.observedAt ?? end))
   data.timeline = data.timeline.filter(row => row.seq <= data.seq && row.time <= end)
-  if (data.candles.some((bar, i, all) => !Number.isSafeInteger(bar.T) || (i && bar.T <= all[i-1].T)
+  if (data.candles.some((bar, i, all) => !Number.isSafeInteger(bar.T) || bar.T <= (all[i - 1]?.T ?? -Infinity)
     || [bar.o, bar.h, bar.l, bar.c, bar.v].some(value => !(+value > 0 && Number.isFinite(+value))))) {
     throw new Error('行情时间或价格异常')
   }
@@ -34,7 +40,7 @@ async function snapshot(signal: AbortSignal, seq?: number, close?: number) {
 }
 
 export async function historyPage(before: number, signal: AbortSignal) {
-  const rows = await get<Summary[]>(`/v1/history?before=${before}&limit=100`, signal)
+  const rows = await get<Summary[]>(`/v1/history?before=${before}`, signal)
   if (!Array.isArray(rows) || rows.some(row => !Number.isSafeInteger(row.seq) || row.seq >= before || !Number.isSafeInteger(row.time))) {
     throw new Error('历史序号或时间异常')
   }
@@ -111,7 +117,7 @@ export function useTerminal() {
         return
       } else {
         let rows = current.timeline
-        while (rows.length && rows[0].time > target.time) {
+        while (rows[0] && rows[0].time > target.time) {
           rows = await historyPage(rows[0].seq, request.signal)
           if (request.signal.aborted) return
         }

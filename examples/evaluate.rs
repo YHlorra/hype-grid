@@ -7,26 +7,9 @@ use hype_grid::{
     simulation::{Assumption, Simulation},
 };
 use rust_decimal::Decimal as D;
-use sha2::{Digest, Sha256};
-use std::{collections::BTreeSet, error::Error, fs};
+use std::{collections::BTreeSet, error::Error};
 
-const DAYS: [(&str, i64, &str); 3] = [
-    (
-        "2026-10-09",
-        1_791_504_000_000,
-        "dfe1efc9175b0d62144b06bdb0d7eeb8da4eec61a4e87afa2f65aad208baddad",
-    ),
-    (
-        "2026-10-29",
-        1_793_232_000_000,
-        "fe76925b162fdc38f8c259683602bcc8c0e0145b206c6ce731cfe1f598205e83",
-    ),
-    (
-        "2026-11-14",
-        1_794_614_400_000,
-        "057f68d1e11afa64e6a184df25e1ade68546e47d59cd62f54f6b8cca6888aaa5",
-    ),
-];
+mod reference;
 
 #[derive(Default)]
 struct Drawdown {
@@ -149,21 +132,16 @@ fn evaluate(bars: &[Candle], scenario: Assumption) -> Result<(), Box<dyn Error>>
 
 fn main() -> Result<(), Box<dyn Error>> {
     let mut timestamps = BTreeSet::new();
-    for (day, start, expected) in DAYS {
-        let bytes = fs::read(format!(".research-cache/{day}.json"))?;
-        let hash = format!("{:x}", Sha256::digest(&bytes));
-        assert_eq!(hash, expected, "{day}");
-        let bars: Vec<Candle> = serde_json::from_slice(&bytes)?;
-        assert_eq!(bars.len(), WARMUP + 48);
-        for (i, bar) in bars.iter().enumerate() {
-            assert_eq!(bar.start, start + (i as i64 - WARMUP as i64) * BAR_MS);
+    for sample in reference::samples() {
+        let day = &sample.day;
+        let bars = sample.candles()?;
+        for bar in &bars {
             assert!(timestamps.insert(bar.start));
-            bar.validate("@107", bar.start + BAR_MS)?;
         }
         let open = bars[WARMUP].open;
         let close = bars.last().unwrap().close;
         println!(
-            "{day} sha256={hash} open={open} close={close} change_pct={:.4}",
+            "{day} open={open} close={close} change_pct={:.4}",
             ((close / open - D::ONE) * D::ONE_HUNDRED).round_dp(4)
         );
         for scenario in [Assumption::Normal, Assumption::Stress] {

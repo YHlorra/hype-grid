@@ -1,6 +1,6 @@
 //! Hyperliquid REST. This module never signs, logs payloads or retries a write.
 use crate::{
-    BAR_MS,
+    BAR_INTERVAL, BAR_MS,
     candle::Candle,
     market::{Market, Network, Side},
 };
@@ -134,6 +134,14 @@ impl Clock {
     }
 }
 
+/// Public candleSnapshot retention includes the currently forming candle.
+pub const CANDLE_SNAPSHOT_LIMIT: usize = 5_000;
+pub(crate) const BOOK_TTL: Duration = Duration::from_secs(5);
+
+pub fn book_time_valid(time: i64, high: i64) -> bool {
+    time > 0 && time <= high && Duration::from_millis(high.abs_diff(time)) <= BOOK_TTL
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Book {
     pub bid: D,
@@ -143,7 +151,7 @@ pub struct Book {
 
 fn parse_book(v: &Value, market: &Market, (low, high): (i64, i64)) -> Result<Book> {
     let at = time(&v["time"])?;
-    if at > high || high - at > 5_000 || at > low + 2_000 {
+    if !book_time_valid(at, high) || at > low + 2_000 {
         return Err(VenueError::Clock);
     }
     let levels = v["levels"].as_array().ok_or(Data)?;
@@ -353,7 +361,7 @@ impl Venue {
         clock: &Clock,
     ) -> Result<Vec<Candle>> {
         self.check(market)?;
-        if clock.network != self.network || !(1..5000).contains(&count) {
+        if clock.network != self.network || !(1..CANDLE_SNAPSHOT_LIMIT).contains(&count) {
             return Err(Data);
         }
         let until = clock.now_ms()? / BAR_MS * BAR_MS;
@@ -361,7 +369,11 @@ impl Venue {
         let mut bars = Vec::with_capacity(count);
         while start < until {
             let end = until.min(start + 480 * BAR_MS);
-            let v = self.info(json!({"type":"candleSnapshot","req":{"coin":market.coin,"interval":"30m","startTime":start,"endTime":end-1}})).await?;
+            let v = self
+                .info(json!({"type":"candleSnapshot","req":{
+                    "coin":market.coin,"interval":BAR_INTERVAL,"startTime":start,"endTime":end-1
+                }}))
+                .await?;
             bars.extend(closed_page(&v, market, start, end)?);
             start = end;
         }

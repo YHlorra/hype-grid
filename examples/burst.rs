@@ -65,7 +65,7 @@ mod burst {
 
     const CAPACITY: usize = 32;
 
-    // Alternate the two observed gaps in docs/feed.md. Scale absolute deadlines to avoid drift.
+    // Alternate the two observed gaps and scale absolute deadlines to avoid drift.
     fn offset(i: usize, speed: usize) -> Duration {
         Duration::from_micros(((i / 2 * 587_000 + i % 2 * 186_000) / speed) as u64)
     }

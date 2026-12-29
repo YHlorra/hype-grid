@@ -200,6 +200,8 @@ fn verify(db: &Connection, scope: &str, last: u64) -> Result<(), StoreError> {
 }
 
 impl Store {
+    pub const MAX_SNAPSHOT_BATCH: usize = 160;
+
     pub fn open(path: &Path, scope: &str) -> Result<Self, StoreError> {
         if scope.trim().is_empty() || path.as_os_str().is_empty() || path == Path::new(":memory:") {
             return Err(StoreError::Invalid);
@@ -273,7 +275,7 @@ impl Store {
         state: &[u8],
         snapshots: &[&[u8]],
     ) -> Result<u64, StoreError> {
-        if !(1..=160).contains(&snapshots.len()) {
+        if !(1..=Self::MAX_SNAPSHOT_BATCH).contains(&snapshots.len()) {
             return Err(StoreError::Invalid);
         }
         let tx = self
@@ -442,6 +444,32 @@ mod tests {
         assert_eq!(store.history(u64::MAX, 1).unwrap(), [(4, vec![4])]);
         assert!(store.history(0, usize::MAX).unwrap().is_empty());
         assert!(store.history(4, 0).unwrap().is_empty());
+    }
+
+    #[test]
+    fn batch_limit_does_not_truncate_committed_history() {
+        let dir = Fixture::new();
+        let mut store = dir.open();
+        let limit = Store::MAX_SNAPSHOT_BATCH;
+        let rows = vec![b"frame".as_slice(); limit + 1];
+        for invalid in [&rows[..0], &rows[..]] {
+            assert!(matches!(
+                store.commit_snapshots(0, 1, "close", b"bad", invalid),
+                Err(StoreError::Invalid)
+            ));
+        }
+        assert!(store.latest().unwrap().is_none());
+        let end = store
+            .commit_snapshots(0, 1, "close", b"first", &rows[..limit])
+            .unwrap();
+        assert_eq!(end, limit as u64);
+        store.commit(end, 2, "close", b"next", b"last").unwrap();
+        drop(store);
+        let reader = SnapshotReader::open(&dir.path(), "offline").unwrap();
+        let history = reader.history(u64::MAX, limit + 1).unwrap();
+        assert_eq!(history.len(), limit + 1);
+        assert_eq!(history[0], (1, b"frame".to_vec()));
+        assert_eq!(history[limit], (end + 1, b"last".to_vec()));
     }
 
     #[test]

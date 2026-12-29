@@ -1,9 +1,9 @@
 //! Public HYPE/USDC only. A new connection always starts with a full REST replay.
 use crate::{
-    BAR_MS, WARMUP,
+    BAR_INTERVAL, BAR_MS, CHECKPOINT_BARS, MAX_CHECKPOINT_AGE_MS,
     candle::Candle,
     market::{Market, Network},
-    venue::{Book, Venue, VenueError},
+    venue::{BOOK_TTL, Book, Venue, VenueError, book_time_valid},
 };
 use VenueError::{Clock, Data, Gap, Transport};
 use futures_util::{SinkExt, StreamExt};
@@ -21,8 +21,8 @@ use tokio_tungstenite::{
 };
 
 type Result<T> = std::result::Result<T, VenueError>;
-const HISTORY: usize = WARMUP + 1 + 144;
-const STALE: Duration = Duration::from_secs(5);
+pub const INITIAL_BARS: usize = CHECKPOINT_BARS + (MAX_CHECKPOINT_AGE_MS / BAR_MS) as usize;
+const OVERLAP_BARS: usize = 2;
 const HEARTBEAT: Duration = Duration::from_secs(20);
 const PING: &str = r#"{"method":"ping"}"#;
 
@@ -90,7 +90,7 @@ fn positive(v: &Value) -> Result<Decimal> {
 
 fn book(data: &Value, coin: &str, high: i64) -> Result<Book> {
     let time = data["time"].as_i64().ok_or(Data)?;
-    if time <= 0 || time > high || high - time > 5_000 {
+    if !book_time_valid(time, high) {
         return Err(Clock);
     }
     let levels = data["bbo"].as_array().ok_or(Data)?;
@@ -154,7 +154,7 @@ impl Subscriptions {
         }
         match sub["type"].as_str() {
             Some("bbo") if !self.book => self.book = true,
-            Some("candle") if !self.candle && sub["interval"] == "30m" => self.candle = true,
+            Some("candle") if !self.candle && sub["interval"] == BAR_INTERVAL => self.candle = true,
             _ => return Err(Data),
         }
         Ok(())
@@ -162,7 +162,11 @@ impl Subscriptions {
 }
 
 fn check_history(bars: &[Candle], prev: Option<&Candle>, until: i64) -> Result<Candle> {
-    let count = if prev.is_some() { 2 } else { HISTORY };
+    let count = if prev.is_some() {
+        OVERLAP_BARS
+    } else {
+        INITIAL_BARS
+    };
     if bars.len() != count || prev.is_some_and(|bar| bars.first() != Some(bar)) {
         return Err(Gap);
     }
@@ -173,7 +177,7 @@ fn check_history(bars: &[Candle], prev: Option<&Candle>, until: i64) -> Result<C
 }
 
 fn closed_until(time: i64, (low, high): (i64, i64)) -> Result<Option<i64>> {
-    if time > low || high - time > 5_000 {
+    if time > low || !book_time_valid(time, high) {
         return Err(Clock);
     }
     // No book is actionable while the exchange time bounds straddle a close.
@@ -236,10 +240,10 @@ async fn next_input(
 
 fn expires_at(now: Instant, deadline: Instant, snapshot: Book, high: i64) -> Result<Instant> {
     let age = Duration::from_millis(high.abs_diff(snapshot.time));
-    if now >= deadline || snapshot.time > high || age >= STALE {
+    if now >= deadline || snapshot.time > high || age >= BOOK_TTL {
         return Err(Clock);
     }
-    Ok(now + (STALE - age))
+    Ok(now + (BOOK_TTL - age))
 }
 
 async fn session(network: Network, tx: &Sender<Tick>, stage: &mut &'static str) -> Result<()> {
@@ -263,7 +267,7 @@ async fn session(network: Network, tx: &Sender<Tick>, stage: &mut &'static str) 
                 _ => Transport,
             })?;
         for sub in [
-            json!({"type":"candle", "coin":coin, "interval":"30m"}),
+            json!({"type":"candle", "coin":coin, "interval":BAR_INTERVAL}),
             json!({"type":"bbo", "coin":coin}),
         ] {
             ws.send(Message::text(
@@ -276,7 +280,7 @@ async fn session(network: Network, tx: &Sender<Tick>, stage: &mut &'static str) 
         Ok(ws)
     };
     *stage = "initial candleSnapshot";
-    let mut initial = Some(venue.candles(&market, HISTORY, &clock).await?);
+    let mut initial = Some(venue.candles(&market, INITIAL_BARS, &clock).await?);
     *stage = "WS handshake";
     let mut ws = timeout(Duration::from_secs(10), connect)
         .await
@@ -288,11 +292,11 @@ async fn session(network: Network, tx: &Sender<Tick>, stage: &mut &'static str) 
     let mut rest_after = Instant::now();
     let mut attempted = false;
     *stage = "WS subscriptions/pong/first book";
-    let mut deadline = Instant::now() + STALE;
+    let mut deadline = Instant::now() + BOOK_TTL;
     let mut ping = Instant::now() + HEARTBEAT;
     let mut awaiting_pong = true;
     // Candles are trade-driven. Allow a whole interval without a trade.
-    let candle_limit = Duration::from_millis(BAR_MS as u64) + STALE;
+    let candle_limit = Duration::from_millis(BAR_MS as u64) + BOOK_TTL;
     let mut candle_deadline = Instant::now() + candle_limit;
     loop {
         // Clock sampling must not pause the order book. Venue clocks expire after 60 s.
@@ -406,7 +410,7 @@ async fn session(network: Network, tx: &Sender<Tick>, stage: &mut &'static str) 
                 *stage = "closed candleSnapshot/overlap";
                 let bars = match initial.take() {
                     Some(bars) => bars,
-                    None => timeout_at(deadline, venue.candles(&market, 2, &clock))
+                    None => timeout_at(deadline, venue.candles(&market, OVERLAP_BARS, &clock))
                         .await
                         .map_err(|_| Transport)??,
                 };
@@ -485,6 +489,7 @@ mod tests {
         assert_eq!(book(&v, "@107", 10001).unwrap().bid, dec!(79.999));
         assert_eq!(book(&v, "HYPE", 10001), Err(Data));
         assert_eq!(book(&v, "@107", 9999), Err(Clock));
+        assert!(book(&v, "@107", 15000).is_ok());
         assert_eq!(book(&v, "@107", 15001), Err(Clock));
         for invalid in [
             json!("79"),
@@ -522,12 +527,12 @@ mod tests {
 
     #[test]
     fn replay_requires_latest_close_and_identical_overlap() {
-        let bars: Vec<_> = (1..=HISTORY as i64)
+        let bars: Vec<_> = (1..=INITIAL_BARS as i64)
             .map(|i| Candle::deserialize(candle(i * BAR_MS)).unwrap())
             .collect();
-        let t = (HISTORY as i64 + 1) * BAR_MS;
-        let prev = &bars[HISTORY - 2];
-        let tail = &bars[HISTORY - 2..];
+        let t = (INITIAL_BARS as i64 + 1) * BAR_MS;
+        let prev = &bars[INITIAL_BARS - 2];
+        let tail = &bars[INITIAL_BARS - 2..];
         assert_eq!(
             check_history(&bars, None, t),
             check_history(tail, Some(prev), t)
@@ -594,7 +599,7 @@ mod tests {
     #[test]
     fn hard_deadline_includes_transit_and_cannot_be_revived() {
         let now = Instant::now();
-        let first = expires_at(now, now + STALE, quote(10_000), 11_500).unwrap();
+        let first = expires_at(now, now + BOOK_TTL, quote(10_000), 11_500).unwrap();
         assert_eq!(first - now, Duration::from_millis(3500));
         assert_eq!(expires_at(first, first, quote(14_999), 15_000), Err(Clock));
         assert_eq!(expires_at(now, first, quote(10_000), 15_000), Err(Clock));
@@ -609,6 +614,10 @@ mod tests {
         assert!(
             matches!(sync_tick(bars(), close, (close + 2, close + 35)), Ok(Tick::Sync(_, at)) if at == close + 35)
         );
+        assert!(matches!(
+            sync_tick(bars(), close, (close + 5_000, close + 5_001)),
+            Err(Clock)
+        ));
         let next = close + BAR_MS;
         assert!(matches!(
             sync_tick(bars(), next - 2, (next - 1, next)),

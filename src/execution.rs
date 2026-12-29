@@ -1,7 +1,7 @@
 //! Single-writer execution state. The caller must commit each transition before
 //! exposing its output to the signer or transport. No credentials in this module.
 use crate::{
-    BAR_MS, HOUR_MS, WARMUP,
+    BAR_MS, CHECKPOINT_BARS, HOUR_MS, MAX_CHECKPOINT_AGE_MS, WARMUP,
     authority::{Access, Authority, Backoff, Binding, Checks, Nonce, Probe},
     candle::Candle,
     crash::Circuit,
@@ -15,6 +15,8 @@ use crate::{
 use rust_decimal::Decimal as D;
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
+
+const MAX_SIGNAL_DELAY_MS: i64 = 5_000;
 
 #[derive(Serialize)]
 #[serde(untagged)]
@@ -114,21 +116,20 @@ impl Session {
         }
         let previous = self.ledger.last_close();
         let start = if previous == 0 {
-            bars.len().checked_sub(WARMUP + 1).ok_or(Risk::Facts)?
+            bars.len().checked_sub(CHECKPOINT_BARS).ok_or(Risk::Facts)?
         } else {
             if end < previous {
                 return Err(Risk::Stale);
             }
-            if end - previous > 72 * HOUR_MS {
-                // A long outage requires the *entire* 685-bar checkpoint to be
-                // independently available, not merely the last matching bar.
-                if self.history.len() != WARMUP + 1 || !bars.starts_with(&self.history) {
+            if end - previous > MAX_CHECKPOINT_AGE_MS {
+                // After a long outage, independently verify the entire checkpoint window.
+                if self.history.len() != CHECKPOINT_BARS || !bars.starts_with(&self.history) {
                     return Err(Risk::Stale);
                 }
                 *model = Model::restore(
                     &self.history[0].market,
                     self.checkpoint.as_bytes(),
-                    &bars[..=WARMUP],
+                    &bars[..CHECKPOINT_BARS],
                     previous,
                 )
                 .map_err(|_| Risk::Conflict)?;
@@ -168,7 +169,10 @@ impl Session {
             self.ledger.set_crash(crash);
             self.ledger.observe(
                 &s,
-                at == end && now - at <= 5_000 && previous != 0 && end - previous == BAR_MS,
+                at == end
+                    && now - at <= MAX_SIGNAL_DELAY_MS
+                    && previous != 0
+                    && end - previous == BAR_MS,
                 crash,
             )?;
             if s.rebuild {
@@ -594,7 +598,10 @@ impl Session {
         match (&p.action, result) {
             (Action::Place(_), Outcome::Resting(oid)) => self.ledger.ack(&p.id, oid)?,
             (Action::Place(_), Outcome::Filled(oid)) => {
+                // A full-size receipt ends resting, but only trade evidence settles the lots and fees.
+                let qty = self.ledger.order(&p.id).ok_or(Risk::Ownership)?.qty;
                 self.ledger.ack(&p.id, oid)?;
+                self.ledger.terminal(&p.id, oid, qty)?;
                 self.authority.reconnect();
             }
             (Action::Place(_), Outcome::RejectedPause) => {

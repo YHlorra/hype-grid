@@ -1,4 +1,4 @@
-use crate::{BAR_MS, HOUR_MS};
+use crate::{BAR_INTERVAL, BAR_MS, HOUR_MS};
 use rust_decimal::{Decimal, prelude::ToPrimitive};
 use serde::{Deserialize, Serialize};
 
@@ -55,7 +55,7 @@ impl Candle {
     }
 
     pub fn validate(&self, market: &str, observed_ms: i64) -> Result<(), DataError> {
-        if self.market != market || self.interval != "30m" {
+        if self.market != market || self.interval != BAR_INTERVAL {
             return Err(DataError::Market);
         }
         if self.start <= 0
@@ -105,5 +105,23 @@ impl Hour {
             low: a.low.min(b.low).to_f64().ok_or(DataError::Price)?,
             close: b.px(),
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::simulation::synthetic;
+
+    #[test]
+    fn half_hour_closes_after_the_inclusive_wire_end() {
+        let mut bar = synthetic(0);
+        let close = bar.start + 30 * 60 * 1_000;
+        assert_eq!(bar.interval, "30m");
+        assert_eq!(bar.end, close - 1);
+        assert_eq!(bar.validate("@107", bar.end), Err(DataError::Forming));
+        assert_eq!(bar.validate("@107", close), Ok(()));
+        bar.interval = "1h".into();
+        assert_eq!(bar.validate("@107", close), Err(DataError::Market));
     }
 }

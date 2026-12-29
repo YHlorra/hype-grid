@@ -1,6 +1,8 @@
 //! A ledger belongs to one immutable (network, account, market) scope. All
 //! amounts are actual asset units. An order keeps its reservation until the
 //! exchange's cumulative fill agrees with the individual trades.
+#![deny(clippy::float_arithmetic)]
+
 use crate::{
     market::{Market, QuoteBounds, Side},
     signal::{Reason, Signal},
@@ -11,7 +13,7 @@ use std::collections::BTreeMap;
 
 const ZERO: D = D::ZERO;
 const ONE: D = D::ONE;
-pub const MIN_ORDER: D = dec!(10.50);
+pub use crate::market::MIN_ORDER;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum Risk {
     #[error("invalid budget, inventory or limits")]

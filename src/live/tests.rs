@@ -247,6 +247,66 @@ fn evidence(d: &Driver) -> hype_grid::reconcile::Evidence {
     }
 }
 #[test]
+fn filled_receipt_holds_funds_off_book_until_trades_reconcile() {
+    use hype_grid::ledger::{Fill, Token};
+    let (_dir, mut d, binding, mut snap) = test_driver();
+    let now = d.run.last_sync;
+    let m = mainnet_fixture();
+    for o in d.run.ledger.active().cloned().collect::<Vec<_>>() {
+        d.run
+            .ledger
+            .terminal(&o.id, o.oid.unwrap(), o.filled)
+            .unwrap();
+    }
+    snap.account = d.run.ledger.simulated_account();
+    let (id, action) = d
+        .run
+        .place(&m, &d.model, &snap, d.book.unwrap())
+        .unwrap()
+        .unwrap();
+    let pending = d.run.reserve(id.clone(), action, now, now + 5000).unwrap();
+    let held = d.run.ledger.available(&snap.account).unwrap();
+    d.run.outcome(&pending, Outcome::Filled(700)).unwrap();
+    d.verified = None;
+    d.save("receipt").unwrap();
+    let saved = d.db.latest().unwrap().unwrap();
+    d.run = serde_json::from_slice(&saved.state).unwrap();
+    let row: serde_json::Value =
+        serde_json::from_slice(&d.db.snapshot(saved.seq).unwrap().unwrap()).unwrap();
+    assert_eq!(
+        row["archive"]["image"]["frame"]["orders"][0]["onBook"],
+        false
+    );
+    assert_eq!(row["archive"]["health"]["pending"], 1);
+    assert_eq!(d.run.ledger.order(&id).unwrap().phase, Phase::Reconciling);
+    assert_eq!(d.run.ledger.available(&snap.account).unwrap(), held);
+    assert_ne!(d.run.access(&binding, now + 1, true), Access::Trading);
+    let mut e = evidence(&d);
+    assert_eq!(d.run.audit(&m, &e), Err(Risk::Conflict));
+    let status = &mut e.statuses[0];
+    status.state = OrderState::Filled;
+    status.order.remaining = dec!(0);
+    assert_eq!(d.run.audit(&m, &e), Err(Risk::Uncertain));
+    assert_eq!(d.run.ledger.available(&snap.account).unwrap(), held);
+    let o = d.run.ledger.order(&id).unwrap();
+    e.fills = Ok(vec![Fill {
+        oid: 700,
+        tid: 701,
+        side: o.side,
+        price: o.price,
+        qty: o.qty,
+        time: now,
+        fee: dec!(0),
+        token: Token::USDC,
+    }]);
+    d.run.audit(&m, &e).unwrap();
+    assert_eq!(d.run.ledger.order(&id).unwrap().phase, Phase::Closed);
+    let settled = d.run.ledger.clone();
+    d.run.audit(&m, &e).unwrap();
+    assert_eq!(d.run.ledger, settled);
+}
+
+#[test]
 fn lost_cancel_does_not_block_another_bid_or_release_inventory() {
     let (_dir, mut d, b, snap) = test_driver();
     let now = d.run.last_sync;

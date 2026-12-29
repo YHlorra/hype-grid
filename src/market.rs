@@ -3,6 +3,8 @@ use rust_decimal::{Decimal, RoundingStrategy, dec};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+pub const MIN_ORDER: Decimal = dec!(10.50);
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Network {
@@ -47,7 +49,11 @@ pub struct Market {
 }
 
 impl Network {
-    // Hyperliquid asset-ids and the two spotMeta observations in docs/research.md.
+    pub(crate) fn spot_asset(self) -> u32 {
+        10_000 + self.identity().1
+    }
+
+    // Pin each network's spotMeta identity so an unexpected listing cannot redirect orders.
     fn identity(self) -> (u32, u32, &'static str) {
         match self {
             Self::Mainnet => (150, 107, "@107"),
@@ -115,7 +121,7 @@ impl Market {
             network,
             coin: pair.name.clone(),
             spot_index: pair.index,
-            asset: 10_000 + pair.index,
+            asset: network.spot_asset(),
             sz_decimals: hype.sz_decimals.ok_or(MarketError::Metadata)?,
         };
         market.validate()?;
@@ -126,7 +132,7 @@ impl Market {
         let (_, index, coin) = self.network.identity();
         if self.coin != coin
             || self.spot_index != index
-            || self.asset != 10_000 + index
+            || self.asset != self.network.spot_asset()
             || self.sz_decimals > 8
         {
             return Err(MarketError::Metadata);
@@ -193,7 +199,7 @@ impl Market {
         {
             return Err(MarketError::Book);
         }
-        if price.checked_mul(quantity).is_none_or(|n| n < dec!(10.50)) {
+        if price.checked_mul(quantity).is_none_or(|n| n < MIN_ORDER) {
             return Err(MarketError::Notional);
         }
         validate_cloid(cloid)?;
@@ -250,7 +256,7 @@ pub fn mainnet_fixture() -> Market {
         network,
         coin: coin.to_owned(),
         spot_index,
-        asset: 10_000 + spot_index,
+        asset: network.spot_asset(),
         sz_decimals: 2,
     }
 }

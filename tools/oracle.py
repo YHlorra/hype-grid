@@ -10,7 +10,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 CACHE = ROOT / '.research-cache'
-DAYS = ('2026-10-09', '2026-10-29', '2026-11-14')
+SAMPLES = json.loads((ROOT / 'examples/reference.json').read_bytes())
 if not sys.dont_write_bytecode or not __debug__:
     raise SystemExit('Run with python -B and assertions enabled')
 sys.path.insert(0, str(ROOT.parent / 'quant-model'))
@@ -74,9 +74,12 @@ def check_queues(grid, tail, state):
         print('inactive guard queue', len(grid.guard.closes), '->', len(fresh.guard.closes))
 
 
-def replay(day):
+def replay(sample):
+    day = sample['day']
     source = CACHE / f'{day}.json'
+    assert digest(source) == sample['bars'], day
     midnight = int(datetime.fromisoformat(day).replace(tzinfo=UTC).timestamp() * 1000)
+    assert midnight == sample['start'], day
     warm, span = live.WARMUP, live.BAR_MS
     first, last = midnight - (warm - 1) * span, midnight + 48 * span
     raw = json.loads(source.read_bytes())
@@ -129,8 +132,12 @@ def replay(day):
     print('events', [(n, r['reason'], r['side'], r['rebuild'], r['dipRelease'])
                      for n, r in enumerate(results, 1) if r['rebuild'] or r['reason'] != 'none'])
     output = CACHE / f'oracle-{day}.json'
-    output.write_bytes((json.dumps(results, allow_nan=False, separators=(',', ':')) + '\n').encode())
-    assert json.loads(output.read_bytes()) == results
+    encoded = (json.dumps(results, allow_nan=False, separators=(',', ':')) + '\n').encode()
+    assert hashlib.sha256(encoded).hexdigest() == sample['oracle'], f'{day}: rolling output changed'
+    if not output.exists():
+        with output.open('xb') as target:
+            target.write(encoded)
+    assert output.read_bytes() == encoded and json.loads(encoded) == results, output.name
     print(output.name, digest(output))
     probe(live.BASE.hourly_bars_from_30m(rows))
 
@@ -140,8 +147,8 @@ if __name__ == '__main__':
     for module in (live, live.BASE, public):
         path = Path(module.__file__)
         print(path.name, digest(path))
-    for day in DAYS:
-        replay(day)
+    for sample in SAMPLES:
+        replay(sample)
     probe(live.BASE.HourlyBar(0, p, p + 1.3, p - 0.3, p, 0)
           for i in range(1, 1301) for p in [100 + (i * 7 % 17) + i / 10])
     probe([live.BASE.HourlyBar(0, 10, 10, 10, 10, 0)] * 25)

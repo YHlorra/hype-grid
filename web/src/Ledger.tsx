@@ -1,7 +1,7 @@
 import * as Tabs from '@radix-ui/react-tabs'
 import { Fragment, useEffect, useRef, useState } from 'react'
 import { historyPage } from './feed'
-import { closeTime, direction, eventLabel, guard, number, price, utc, utcSeconds, type Snapshot, type Summary } from './model'
+import { closeTime, direction, decisionEvent, guard, number, price, utc, utcSeconds, type Snapshot, type Summary } from './model'
 
 type Props = { data: Snapshot; select: (target: { seq: number } | { time: number }) => void }
 
@@ -31,17 +31,17 @@ function Decisions({ data, select }: Props) {
       <label>快照序号 <input name="record" type="number" min="1" step="1" required /></label>
       <button type="submit">回看</button>
     </form>}
-    {pageRows && <button className="more" disabled={state === 'busy'} onClick={() => {
+    {pageRows && rows[0] && <button className="more" disabled={state === 'busy'} onClick={() => {
       setPageRows(undefined)
       setState('ready')
-    }}>已固定 #{rows[0].seq}–#{rows[rows.length - 1].seq} · 返回当前快照列表</button>}
+    }}>已固定 #{rows[0].seq}–#{rows.at(-1)?.seq} · 返回当前快照列表</button>}
     <table className="decisions">
       <thead><tr><th>{data.monitor ? '快照' : '收盘'}时间 · UTC</th><th>收盘价</th><th>{data.monitor ? '执行状态' : '策略动作'}</th><th>{data.monitor ? '核账与风险' : '决策依据'}</th><th>序号</th></tr></thead>
       <tbody>{rows.map((row, i) => <tr key={row.seq} className="clickable" aria-current={row.seq === data.seq}
         onClick={() => select({ seq: row.seq })}>
         <td><button className="time" title={`回看快照 #${row.seq}`}>{row.observedAt ? utcSeconds(row.observedAt) : utc(row.time)}</button></td>
         <td>{price(row.price)}</td>
-        <td className={row.side || row.dipRelease ? 'warning' : ''}>{row.status || eventLabel(row, rows[i - 1]) || (row.halted ? '熔断中 · 禁买' : row.side ? guard(row) : '维持网格')}</td>
+        <td className={row.side || row.dipRelease ? 'warning' : ''}>{row.status || decisionEvent(row, rows[i - 1])?.label || (row.halted ? '熔断中 · 禁买' : row.side ? guard(row) : '维持网格')}</td>
         <td className="reason">{row.reason}</td><td>#{row.seq}</td>
       </tr>).reverse()}</tbody>
     </table>

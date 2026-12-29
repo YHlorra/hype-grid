@@ -7,6 +7,13 @@ use rust_decimal::{Decimal, prelude::ToPrimitive};
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
 
+const LONG_HOURS: usize = 168;
+const SHORT_HOURS: usize = 14;
+const RSI_PERIOD: usize = 14;
+const HISTORY: usize = LONG_HOURS + 1;
+const EMA9_ALPHA: f64 = 2. / 10.;
+const EMA21_ALPHA: f64 = 2. / 22.;
+
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum Trigger {
@@ -43,17 +50,17 @@ pub struct CrashReference {
 
 impl CrashReference {
     pub(crate) fn from_hours(hours: &VecDeque<Hour>) -> Result<Self, DataError> {
-        if hours.len() < 169 {
+        if hours.len() < HISTORY {
             return Err(DataError::Warmup);
         }
         let h = hours
-            .range(hours.len() - 169..)
+            .range(hours.len() - HISTORY..)
             .copied()
             .collect::<Vec<_>>();
         let mut s = Self {
-            through: h[168].time,
-            last: h[168].close,
-            third: h[166].close,
+            through: h[HISTORY - 1].time,
+            last: h[HISTORY - 1].close,
+            third: h[HISTORY - 3].close,
             short: 0.,
             long: 0.,
             ema9: h[0].close,
@@ -61,7 +68,7 @@ impl CrashReference {
             gained: 0.,
             lost: 0.,
         };
-        for i in 1..=168 {
+        for i in 1..HISTORY {
             let bar = h[i];
             let prev = h[i - 1];
             if bar.time - prev.time != HOUR_MS {
@@ -71,18 +78,19 @@ impl CrashReference {
                 .max((bar.high - prev.close).abs())
                 .max((bar.low - prev.close).abs());
             s.long += tr;
-            if i > 154 {
+            if i > LONG_HOURS - SHORT_HOURS {
                 s.short += tr;
             }
-            s.ema9 += (bar.close - s.ema9) * 0.2;
-            s.ema21 += (bar.close - s.ema21) * (2. / 22.);
-            if i > 155 {
+            s.ema9 += (bar.close - s.ema9) * EMA9_ALPHA;
+            s.ema21 += (bar.close - s.ema21) * EMA21_ALPHA;
+            // The current midpoint supplies the last RSI change.
+            if i > HISTORY - RSI_PERIOD {
                 s.gained += (bar.close - prev.close).max(0.);
                 s.lost += (prev.close - bar.close).max(0.);
             }
         }
-        s.short /= 14.;
-        s.long /= 168.;
+        s.short /= SHORT_HOURS as f64;
+        s.long /= LONG_HOURS as f64;
         Ok(s)
     }
     pub fn evaluate(&self, mid: Decimal, at: i64) -> Result<Readout, DataError> {
@@ -104,8 +112,8 @@ impl CrashReference {
         } else {
             (100. * gain / (gain + loss) * 100.).round() / 100.
         };
-        let ema9 = self.ema9 + (mid - self.ema9) * 0.2;
-        let ema21 = self.ema21 + (mid - self.ema21) * (2. / 22.);
+        let ema9 = self.ema9 + (mid - self.ema9) * EMA9_ALPHA;
+        let ema21 = self.ema21 + (mid - self.ema21) * EMA21_ALPHA;
         let trigger = if drop_1h <= extreme || drop_3h <= extreme * 1.15 {
             Some(Trigger::ExtremeDip)
         } else if drop_1h <= crash_1h

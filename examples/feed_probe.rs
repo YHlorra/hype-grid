@@ -3,8 +3,8 @@
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     use hype_grid::{
-        BAR_MS, WARMUP,
-        feed::{Tick, stream},
+        BAR_MS,
+        feed::{INITIAL_BARS, Tick, stream},
         market::Network,
     };
     use std::time::Duration;
@@ -18,7 +18,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         let Some(Tick::Sync(bars, high)) = rx.recv().await else {
             return Err("initial sync failed");
         };
-        if bars.len() != WARMUP + 1 + 144 || bars.iter().any(|b| b.market != "@107") {
+        if bars.len() != INITIAL_BARS || bars.iter().any(|b| b.market != "@107") {
             return Err("unexpected history");
         }
         let close = bars.last().ok_or("empty history")?.close_ms();

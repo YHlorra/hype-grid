@@ -1,4 +1,6 @@
 //! Plan against two independent worst cases. No sell proceeds finance a bid.
+#![deny(clippy::float_arithmetic)]
+
 use crate::{
     ledger::{Account, Due, Ledger, MIN_ORDER, Order, Phase, Purpose, Risk},
     market::{Market, QuoteBounds, Side},

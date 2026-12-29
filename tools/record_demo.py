@@ -148,6 +148,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--release', action='store_true', help='use the release binary instead of debug')
     args = parser.parse_args()
+    if not __debug__:
+        parser.error('Python assertions must be enabled')
     exe = ROOT / 'target' / ('release' if args.release else 'debug') / ('hype-grid.exe' if sys.platform == 'win32' else 'hype-grid')
     with tempfile.TemporaryDirectory(dir=ROOT / 'target', prefix='record-') as tmp:
         os.environ.update(TMP=tmp, TEMP=tmp, TMPDIR=tmp)

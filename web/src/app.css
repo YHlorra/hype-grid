@@ -1,218 +1,196 @@
 :root {
   color-scheme: dark;
-  --bg: #101419;
-  --panel: #151a21;
-  --hover: #202934;
-  --line: #29313b;
-  --text: #e2e9f1;
-  --soft: #a1aebe;
-  --buy: #37c9a3;
-  --sell: #fa7584;
-  --amber: #f6bd63;
-  --blue: #91adff;
-  --mono: Consolas, 'SFMono-Regular', 'Liberation Mono', monospace;
-  --pad: clamp(14px, 1.35vw, 22px);
-  font: 13px/1.5 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif;
+  font: var(--body)/var(--normal) var(--sans);
   font-variant-numeric: tabular-nums;
   background: var(--bg);
   color: var(--text);
-  scrollbar-color: #394553 transparent;
+  scrollbar-color: var(--scroll) transparent;
   scrollbar-width: thin;
 }
 * { box-sizing: border-box }
 body, h1, h2, h3, p, dl, dd { margin: 0 }
 button, a { color: inherit; font: inherit; cursor: pointer; text-decoration: none }
-button { border: 0; background: transparent; padding: 0; min-height: 30px }
-button:hover, a:hover { color: white }
-button:focus-visible, a:focus-visible { outline: 2px solid var(--blue); outline-offset: -2px }
-button:disabled { opacity: .65; cursor: wait }
-small { color: var(--soft); font-size: 12px; font-weight: normal }
-strong, b, h1, h2 { font-weight: 600 }
-main { display: flex; flex-direction: column; height: 100dvh; min-height: 700px }
+button { border: 0; background: transparent; padding: 0; min-height: var(--control) }
+button:hover, a:hover { color: var(--bright) }
+button:focus-visible, a:focus-visible { outline: var(--stroke) solid var(--accent); outline-offset: var(--focusInset) }
+button:disabled { opacity: var(--disabled); cursor: wait }
+small { color: var(--soft); font-size: var(--small); font-weight: normal }
+strong, b, h1, h2 { font-weight: var(--bold) }
+main { display: flex; flex-direction: column; height: var(--viewport); min-height: var(--minHeight) }
 header, footer, .market, .tools, .readout, .credit, [role=tablist], .banner, h2, dl div, .connection {
   display: flex; align-items: center;
 }
 header, footer, .market, .tools, .readout, .credit, [role=tablist], .banner { padding-inline: var(--pad) }
-header, .market, .tools, [role=tablist], .banner { border-bottom: 1px solid var(--line) }
-header, footer, .tools, [role=tablist], .credit { flex: none; color: var(--soft); font-size: 12px }
-header { min-height: 44px; gap: 14px; background: #11161c }
-h1 { font-size: 15px; letter-spacing: .3px; color: var(--text) }
-.mode { padding-left: 14px; border-left: 1px solid var(--line); color: var(--text) }
+header, .market, .tools, [role=tablist], .banner { border-bottom: var(--hairline) solid var(--line) }
+header, footer, .tools, [role=tablist], .credit { flex: none; color: var(--soft); font-size: var(--small) }
+header { min-height: var(--header); gap: var(--gap14); background: var(--chrome) }
+h1 { font-size: var(--title); letter-spacing: var(--tracking); color: var(--text) }
+.mode { padding-left: var(--gap14); border-left: var(--hairline) solid var(--line); color: var(--text) }
 .live { color: var(--sell) }
-.connection { margin-left: auto; gap: 7px }
-.connection i { width: 6px; height: 6px; border-radius: 50%; background: currentColor }
-.follow, .banner button { white-space: nowrap; color: var(--amber); text-decoration: underline; text-underline-offset: 4px }
-.banner { background: #2c241b; color: var(--amber); gap: 8px; min-height: 34px; justify-content: space-between; overflow-wrap: anywhere }
-.market { flex-wrap: wrap; gap: 10px clamp(20px, 3vw, 54px); min-height: 76px; padding-block: 10px; background: var(--panel) }
-.market > div { display: grid; gap: 3px }
-.market b { font: 14px/1.35 var(--mono) }
-.market strong { font-size: 19px; line-height: 1.2 }
+.connection { margin-left: auto; gap: var(--gap7) }
+.connection i { width: var(--dot); height: var(--dot); border-radius: var(--round); background: currentColor }
+.follow, .banner button { white-space: nowrap; color: var(--warning); text-decoration: underline; text-underline-offset: var(--gap4) }
+.banner { background: var(--warningBg); color: var(--warning); gap: var(--gap8); min-height: var(--banner); justify-content: space-between; overflow-wrap: anywhere }
+.market { flex-wrap: wrap; gap: var(--gap10) var(--quoteGap); min-height: var(--market); padding-block: var(--gap10); background: var(--panel) }
+.market > div { display: grid; gap: var(--gap3) }
+.market b { font: var(--value)/var(--numeric) var(--mono) }
+.market strong { font-size: var(--instrument); line-height: var(--short) }
 .market .quote { gap: 0 }
-.quote strong { font: 600 24px/1.15 var(--mono) }
+.quote strong { font: var(--bold) var(--quote)/var(--tight) var(--mono) }
 .quote small { font-family: var(--mono) }
 .stamp { margin-left: auto; text-align: right }
-.past .stamp, .past .stamp small { color: var(--amber) }
-.workspace { flex: 1; display: grid; min-height: 0; grid-template-columns: minmax(0, 1fr) clamp(300px, 24vw, 386px); grid-template-rows: 1fr clamp(202px, 28vh, 346px); grid-template-areas: 'chart side' 'ledger side' }
+.past .stamp, .past .stamp small { color: var(--warning) }
+.relative b { font-weight: var(--bold) }
+.danger b, .danger small { color: var(--warning) }
+.workspace { flex: 1; display: grid; min-height: 0; grid-template-columns: minmax(0, 1fr) var(--sidebar); grid-template-rows: 1fr var(--ledger); grid-template-areas: 'chart side' 'ledger side' }
 .chart, .ledger, aside { min-width: 0; min-height: 0 }
 .chart, .ledger { display: flex; flex-direction: column }
 .chart { grid-area: chart }
-.tools { gap: clamp(10px, 1.6vw, 25px); min-height: 39px }
-.tools strong { color: var(--text); padding-right: 16px; border-right: 1px solid var(--line) }
-.tools button { display: inline-flex; align-items: center; gap: 6px; min-height: 34px }
-.tools button:last-child { margin-left: auto; color: var(--blue) }
+.tools { gap: var(--toolGap); min-height: var(--toolbar) }
+.tools strong { color: var(--text); padding-right: var(--gap16); border-right: var(--hairline) solid var(--line) }
+.tools button { display: inline-flex; align-items: center; gap: var(--gap6); min-height: var(--banner) }
+.tools button:last-child { margin-left: auto; color: var(--accent) }
 .tools button[data-state=on] { color: var(--text) }
 .tools button[data-state=off] { text-decoration: line-through }
-.tools button[data-state=off] i { opacity: .3 }
-.tools i { width: 18px; border-top: 2px solid var(--buy) }
-.tools .plan i { border-top: 1px dashed #adbccd }
-.tools .cost i { border-top: 2px dashed var(--blue) }
-.tools .events i { width: 7px; height: 7px; background: var(--amber); border: 0 }
-.readout { color: var(--soft); font-size: 12px; min-height: 34px; flex-wrap: wrap; gap: 3px 14px; padding-block: 5px }
-.readout b, .readout span:first-child { font: 12px/1.5 var(--mono) }
-.readout b { margin-left: 4px }
+.tools button[data-state=off] i { opacity: var(--muted) }
+.tools i { width: var(--sample); border-top: var(--stroke) solid var(--buy) }
+.tools .plan i { border-top: var(--hairline) dashed var(--plan) }
+.tools .cost i { border-top: var(--stroke) dashed var(--accent) }
+.tools .events i { width: var(--event); height: var(--event); background: var(--warning); border: 0 }
+.tools .as-of { color: var(--soft); margin-left: auto }
+.tools .as-of + button { margin-left: 0 }
+.readout { color: var(--soft); font-size: var(--small); min-height: var(--banner); flex-wrap: wrap; gap: var(--gap3) var(--gap14); padding-block: var(--gap5) }
+.readout b, .readout span:first-child { font: var(--small)/var(--normal) var(--mono) }
+.readout b { margin-left: var(--gap4) }
 .plot { position: relative; flex: 1; min-height: 0 }
 .canvas { position: absolute; inset: 0 }
-.annotations { position: absolute; top: 4px; left: var(--pad); max-width: 75%; background: #151a21ee; color: var(--text); pointer-events: none; padding: 3px 8px; font-size: 12px }
-.credit, footer { justify-content: space-between; gap: 8px; font-size: 12px; min-height: 28px }
-.credit a { color: #93a2b5 }
+.annotations { position: absolute; top: var(--gap4); left: var(--pad); max-width: var(--annotation); background: var(--overlay); color: var(--text); pointer-events: none; padding: var(--gap3) var(--gap8); font-size: var(--small) }
+.credit, footer { justify-content: space-between; gap: var(--gap8); font-size: var(--small); min-height: var(--footer) }
+.credit a { color: var(--credit) }
 .credit a:hover { text-decoration: underline }
 .credit span { white-space: nowrap }
-aside { grid-area: side; border-left: 1px solid var(--line); overflow: auto; background: var(--panel) }
-aside section { padding: 14px var(--pad) }
-aside section + section { border-top: 1px solid var(--line) }
-h2 { font-size: 14px; justify-content: space-between; gap: 6px; margin-bottom: 8px }
-h2 span { font-size: 13px; color: var(--blue); font-weight: 500; text-align: right }
-h3 { font-size: 12px; color: var(--soft); font-weight: 400; margin-top: 12px; margin-bottom: 3px }
-.decision p { line-height: 1.65; overflow-wrap: anywhere }
-.decision .warning { margin-top: 4px }
-.equity { font: 600 24px/1.35 var(--mono); margin-bottom: 10px; overflow-wrap: anywhere }
-.equity small { margin-left: 10px }
-dl div { justify-content: space-between; gap: 8px; min-height: 26px; color: var(--soft) }
-dd { text-align: right; font-family: var(--mono); font-size: 14px; color: var(--text); overflow-wrap: anywhere }
+aside { grid-area: side; border-left: var(--hairline) solid var(--line); overflow: auto; background: var(--panel) }
+aside section { padding: var(--gap14) var(--pad) }
+aside section + section { border-top: var(--hairline) solid var(--line) }
+h2 { font-size: var(--value); justify-content: space-between; gap: var(--gap6); margin-bottom: var(--gap8) }
+h2 span { font-size: var(--body); color: var(--accent); font-weight: var(--medium); text-align: right }
+h3 { font-size: var(--small); color: var(--soft); font-weight: var(--regular); margin-top: var(--gap12); margin-bottom: var(--gap3) }
+.decision p { line-height: var(--paragraph); overflow-wrap: anywhere }
+.decision .warning { margin-top: var(--gap4) }
+.equity { font: var(--bold) var(--quote)/var(--numeric) var(--mono); margin-bottom: var(--gap10); overflow-wrap: anywhere }
+.equity small { margin-left: var(--gap10) }
+dl div { justify-content: space-between; gap: var(--gap8); min-height: var(--field); color: var(--soft) }
+dd { text-align: right; font-family: var(--mono); font-size: var(--value); color: var(--text); overflow-wrap: anywhere }
 dd small { font-family: var(--mono) }
 dt { flex-shrink: 0 }
-.baseline { color: var(--soft); font-size: 12px; margin-top: 9px }
-.ledger { grid-area: ledger; border-top: 1px solid var(--line) }
-[role=tablist] { min-height: 42px; gap: 24px; background: var(--panel) }
-[role=tab] { font-size: 13px; position: relative; min-height: 42px }
-[role=tab] span { margin-left: 4px; font-family: var(--mono) }
-[role=tab][data-state=active] { color: var(--text); font-weight: 600 }
-[role=tab][data-state=active]::after { content: ''; position: absolute; background: var(--blue); bottom: 0; left: 0; right: 0; height: 2px }
+.baseline { color: var(--soft); font-size: var(--small); margin-top: var(--gap9) }
+.ledger { grid-area: ledger; border-top: var(--hairline) solid var(--line) }
+[role=tablist] { min-height: var(--tab); gap: var(--gap24); background: var(--panel) }
+[role=tab] { font-size: var(--body); position: relative; min-height: var(--tab) }
+[role=tab] span { margin-left: var(--gap4); font-family: var(--mono) }
+[role=tab][data-state=active] { color: var(--text); font-weight: var(--bold) }
+[role=tab][data-state=active]::after { content: ''; position: absolute; background: var(--accent); bottom: 0; left: 0; right: 0; height: var(--stroke) }
 .ledger-seq { margin-left: auto; font-family: var(--mono) }
 [role=tabpanel] { overflow: auto; flex: 1; position: relative }
 table { border-spacing: 0; width: 100%; white-space: nowrap; font-family: var(--mono) }
-th, td { text-align: right; padding: 0 10px; border-bottom: 1px solid #1f2630; height: 33px }
-th { position: sticky; top: 0; z-index: 1; background: #12171d; color: var(--soft); font: 400 12px 'Segoe UI', 'Microsoft YaHei', sans-serif }
+th, td { text-align: right; padding: 0 var(--gap10); border-bottom: var(--hairline) solid var(--rowLine); height: var(--row) }
+th { position: sticky; top: 0; z-index: 1; background: var(--tableHead); color: var(--soft); font: var(--regular) var(--small) var(--heading) }
 tr > :first-child { padding-left: var(--pad); text-align: left }
 tr > :last-child { padding-right: var(--pad) }
-tr[aria-current=true] { background: #1b2532 }
+tr[aria-current=true] { background: var(--selected) }
 tbody tr:hover { background: var(--hover) }
 .clickable { cursor: pointer }
-.time { color: var(--blue) }
-.reason, .decisions th:nth-child(4) { text-align: left; padding-left: 20px }
-.reason { white-space: normal; min-width: 205px; padding-block: 6px }
-.order-id { color: var(--soft); max-width: 185px; text-overflow: ellipsis; overflow: hidden }
-.more, .end, .empty, .waiting { text-align: center; width: 100%; padding: 12px; color: var(--soft) }
-.more { color: var(--blue) }
-.jump { display: flex; align-items: center; gap: 12px; padding: 4px var(--pad); color: var(--soft) }
-.jump input { margin-left: 6px; width: 10ch; font: 13px var(--mono); background: var(--bg); border: 1px solid var(--line); padding: 4px; color: var(--text) }
-.jump button { color: var(--blue) }
-.empty { padding: 30px 12px; position: sticky; left: 0 }
+.time { color: var(--accent) }
+.reason, .decisions th:nth-child(4) { text-align: left; padding-left: var(--gap20) }
+.reason { white-space: normal; min-width: var(--reason); padding-block: var(--gap6) }
+.order-id { color: var(--soft); max-width: var(--orderId); text-overflow: ellipsis; overflow: hidden }
+.more, .end, .empty, .waiting { text-align: center; width: 100%; padding: var(--gap12); color: var(--soft) }
+.more { color: var(--accent) }
+.jump { display: flex; align-items: center; gap: var(--gap12); padding: var(--gap4) var(--pad); color: var(--soft) }
+.jump input { margin-left: var(--gap6); width: var(--input); font: var(--body) var(--mono); background: var(--bg); border: var(--hairline) solid var(--line); padding: var(--gap4); color: var(--text) }
+.jump button { color: var(--accent) }
+.empty { padding: var(--gap30) var(--gap12); position: sticky; left: 0 }
 .waiting { margin: auto }
-footer { border-top: 1px solid var(--line); background: #11161c }
+.id-reveal { font: inherit; color: var(--accent); text-decoration: underline; text-underline-offset: var(--gap3) }
+.id-detail td { white-space: normal; text-align: left; overflow-wrap: anywhere; color: var(--soft); background: var(--panel); padding-block: var(--gap8) }
+.fifo { margin-block: var(--gap6); line-height: var(--detail) }
+.fifo strong { color: var(--text) }
+footer { border-top: var(--hairline) solid var(--line); background: var(--chrome) }
 .buy, .accent { color: var(--buy) }
 .sell { color: var(--sell) }
-.warning, .warning dd { color: var(--amber) }
+.warning, .warning dd { color: var(--warning) }
 .embed footer { display: none }
-.embed header { min-height: 36px }
-.embed .market { min-height: 62px }
-@media (max-width: 1000px) {
-  .market .indicator { display: none }
-  .credit span { display: none }
+.embed header { min-height: var(--embedHeader) }
+.embed .market { min-height: var(--embedMarket) }
+@media (--wide) {
+  .market .relative, .tools .as-of { display: none }
 }
-@media (max-width: 840px) {
-  main { height: auto; min-height: 100dvh }
+@media (--compact) {
+  .market .indicator, .credit span { display: none }
+}
+@media (--stacked) {
+  main { height: auto; min-height: var(--viewport) }
   .workspace { display: flex; flex-direction: column }
-  .chart { height: clamp(390px, 58dvh, 560px) }
-  .ledger { height: 280px }
-  aside { display: grid; grid-template-columns: 1fr 1fr; overflow: visible; border-left: 0; border-top: 1px solid var(--line) }
+  .chart { height: var(--chart) }
+  .ledger { height: var(--stackedLedger) }
+  aside { display: grid; grid-template-columns: 1fr 1fr; overflow: visible; border-left: 0; border-top: var(--hairline) solid var(--line) }
   aside section + section { border: none }
-  aside section:nth-child(even) { border-left: 1px solid var(--line) }
-  aside section:nth-child(n+3) { border-top: 1px solid var(--line) }
-  .market { gap: 10px 22px }
+  aside section:nth-child(even) { border-left: var(--hairline) solid var(--line) }
+  aside section:nth-child(n+3) { border-top: var(--hairline) solid var(--line) }
+  .market { gap: var(--gap10) var(--gap22) }
+  .market .danger { display: none }
   .credit span { display: inline }
-  .embed .chart { height: clamp(340px, 58dvh, 480px) }
+  .embed .chart { height: var(--embedChart) }
 }
-@media (max-width: 620px) {
-  :root { --pad: 12px }
-  header { gap: 8px; flex-wrap: wrap; padding-block: 5px }
-  .mode { padding-left: 8px }
-  .sync, .credit span, header .mode + span { display: none }
-  h1 { font-size: 13px }
-  .market { display: grid; grid-template-columns: 1fr auto; gap: 7px; padding-block: 9px }
-  .market .instrument, .market .quote, .market .stamp { display: flex; align-items: baseline; flex-wrap: wrap; gap: 0 7px }
+@media (--mobile) {
+  header { gap: var(--gap8); flex-wrap: wrap; padding-block: var(--gap5) }
+  .mode { padding-left: var(--gap8) }
+  .sync, header .mode + span { display: none }
+  h1 { font-size: var(--body) }
+  .market { display: grid; grid-template-columns: 1fr auto; gap: var(--gap7); padding-block: var(--gap9) }
+  .market .instrument, .market .quote, .market .stamp { display: flex; align-items: baseline; flex-wrap: wrap; gap: 0 var(--gap7) }
   .market .instrument, .market .quote { flex-direction: column }
-  .market .instrument strong { font-size: 16px }
+  .market .instrument strong { font-size: var(--mobileInstrument) }
   .market .quote { align-items: end }
-  .quote strong { font-size: 20px }
-  .market > div:nth-child(3), .market > div:nth-child(4) { display: flex; gap: 8px; align-items: center }
+  .quote strong { font-size: var(--mobileQuote) }
+  .market > div:nth-child(3), .market > div:nth-child(4) { display: flex; gap: var(--gap8); align-items: center }
   .market > div:nth-child(4) { justify-content: end }
-  .market b { font-size: 13px }
+  .market b { font-size: var(--body) }
   .stamp { grid-column: 1/-1; margin-left: 0; justify-content: space-between }
-  .tools { gap: 5px 9px; flex-wrap: wrap; justify-content: space-between }
+  .tools { gap: var(--gap5) var(--gap9); flex-wrap: wrap; justify-content: space-between }
   .tools strong { display: none }
-  .tools i { width: 12px }
-  .tools button { min-height: 40px; gap: 4px }
+  .tools i { width: var(--sampleSmall) }
+  .tools button { min-height: var(--mobileControl); gap: var(--gap4) }
   .tools button:last-child { margin-left: 0 }
-  .readout { gap: 0 10px; min-height: 46px }
-  .credit { padding-block: 5px; font-size: 11px }
+  .readout { display: grid; grid-template-columns: repeat(3, auto); justify-content: space-between; font-size: var(--micro); gap: 0 var(--gap10); min-height: var(--mobileReadout) }
+  .readout span:first-child { font-size: var(--micro); grid-column: 1 }
+  .readout span { white-space: nowrap }
+  .credit { padding-block: var(--gap5); font-size: var(--micro); flex-direction: column-reverse; align-items: start; gap: var(--gap2) }
   .credit a { overflow-wrap: anywhere }
-  aside { display: block }
-  aside section:nth-child(even) { border-left: 0 }
-  aside section + section { border-top: 1px solid var(--line) }
-  aside section { padding: 12px var(--pad) }
-  .ledger { order: 1 }
+  .credit span { display: block; font-size: var(--small); color: var(--soft) }
   .workspace { display: grid; grid-template-columns: minmax(0, 1fr); grid-template-areas: 'decision' 'chart' 'ledger' 'funds' 'reserve' 'comparison'; grid-template-rows: auto }
   aside { display: contents }
-  aside section { background: var(--panel); min-width: 0 }
-  aside .decision { grid-area: decision; padding-block: 8px; border-bottom: 1px solid var(--line) }
+  aside section { background: var(--panel); min-width: 0; padding: var(--gap12) var(--pad) }
+  aside section:nth-child(even) { border-left: 0 }
+  aside section + section { border-top: var(--hairline) solid var(--line) }
+  aside .decision { grid-area: decision; padding-block: var(--gap8); border-bottom: var(--hairline) solid var(--line) }
   aside section:nth-child(2) { grid-area: funds }
   aside section:nth-child(3) { grid-area: reserve }
   aside section:nth-child(4) { grid-area: comparison }
-  .decision h2 { margin-bottom: 3px; font-size: 13px }
-  .decision p { font-size: 12px }
-  .decision h3, .decision h3 + p { display: inline; margin-right: 6px }
-  [role=tablist] { gap: 18px }
-  th, td { height: 38px }
-  footer { flex-wrap: wrap; padding-block: 3px }
-}
-.relative b { font-weight: 600 }
-.danger b, .danger small { color: var(--amber) }
-.tools .as-of { color: var(--soft); margin-left: auto }
-.tools .as-of + button { margin-left: 0 }
-.id-reveal { font: inherit; color: var(--blue); text-decoration: underline; text-underline-offset: 3px }
-.id-detail td { white-space: normal; text-align: left; overflow-wrap: anywhere; color: var(--soft); background: var(--panel); padding-block: 8px }
-.fifo { margin-block: 6px; line-height: 1.7 }
-.fifo strong { color: var(--text) }
-@media (max-width: 1150px) { .market .relative, .tools .as-of { display:none } }
-@media (max-width: 840px) { .market .danger {display:none} }
-@media (max-width: 840px) {
-  .market .relative { display: none }
-}
-@media (max-width: 620px) {
+  .decision h2 { margin-bottom: var(--gap3); font-size: var(--body) }
+  .decision p { font-size: var(--small) }
+  .decision h3, .decision h3 + p { display: inline; margin-right: var(--gap6) }
+  .ledger { order: 1 }
+  [role=tablist] { gap: var(--gap18) }
+  th, td { height: var(--mobileRow) }
   .open-orders th:last-child, .open-orders .order-id { display: none }
-  .open-orders th, .open-orders td { padding-inline: 5px; font-size: 12px }
+  .open-orders th, .open-orders td { padding-inline: var(--gap5); font-size: var(--small) }
   .open-orders tr > :first-child { padding-left: var(--pad) }
   .open-orders tr > :nth-child(5) { padding-right: var(--pad) }
-  .readout { display: grid; grid-template-columns: repeat(3, auto); justify-content: space-between; font-size: 11px }
-  .readout span:first-child { font-size: 11px }
-  .credit { flex-direction: column-reverse; align-items: start; gap: 2px }
-  .credit span { display: block; font-size: 12px; color: var(--soft) }
-  .readout span:first-child { grid-column: 1 }
-  .readout span { white-space: nowrap }
+  footer { flex-wrap: wrap; padding-block: var(--gap3) }
 }
-@media (max-width: 360px) {
+@media (--tiny) {
   .tools i, .ledger-seq { display: none }
-  .tools { gap: 5px }
-  .readout { gap: 0 6px }
+  .tools { gap: var(--gap5) }
+  .readout { gap: 0 var(--gap6) }
 }
