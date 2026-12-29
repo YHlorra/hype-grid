@@ -5,6 +5,7 @@ from decimal import Decimal
 import json
 from pathlib import Path
 import re
+import runpy
 import shutil
 import subprocess
 import sys
@@ -98,6 +99,54 @@ def smoke(app):
         print('offline preview: valid example and invalid authorization boundaries')
 
 
+def client_smoke():
+    adapter = runpy.run_path(str(ROOT / 'examples/workbench/client.py'))
+    Client, LocalJSON = adapter['Client'], adapter['LocalJSON']
+    calls = []
+    responses = {
+        '/v1/snapshot': {'seq': 8, 'mode': 'simulation', 'signal': {'closeMs': 9000}},
+        '/v1/snapshot?seq=8&close=9000': {'seq': 8, 'mode': 'simulation', 'signal': {'closeMs': 9000}},
+        '/v1/history?before=8&limit=3': [{'seq': 5}, {'seq': 6}, {'seq': 7}],
+        '/v1/candles?interval=1h': [{'i': '1h'}],
+    }
+
+    def read_json(path):
+        calls.append(path)
+        return responses[path]
+
+    client = Client(read_json)
+    assert client.snapshot()['seq'] == 8
+    assert client.snapshot(seq=8, close=9000)['seq'] == 8
+    assert [row['seq'] for row in client.history(before=8, limit=3)] == [5, 6, 7]
+    assert client.candles('1h') == [{'i': '1h'}]
+    for operation in [lambda: client.snapshot(seq=True), lambda: client.history(limit=201),
+                      lambda: client.candles('5m'), lambda: LocalJSON(0)]:
+        before = len(calls)
+        try:
+            operation()
+        except ValueError:
+            pass
+        else:
+            raise AssertionError('invalid client request accepted')
+        assert len(calls) == before, 'invalid input reached the transport'
+    responses['/v1/snapshot']['mode'] = 'live'
+    try:
+        client.snapshot()
+    except ValueError:
+        pass
+    else:
+        raise AssertionError('live mode accepted by default')
+    assert Client(read_json, modes=('live',)).snapshot()['mode'] == 'live'
+    responses['/v1/history?before=8&limit=3'] = [{'seq': 7}, {'seq': 6}]
+    try:
+        client.history(before=8, limit=3)
+    except ValueError:
+        pass
+    else:
+        raise AssertionError('out-of-order history accepted')
+    print('offline client: JSON adapter, explicit modes, request bounds and history ordering')
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--browser', action='store_true', help='run isolated Playwright tests')
@@ -109,6 +158,7 @@ def main():
     if args.lint and (args.reference or args.browser):
         parser.error('--lint cannot skip requested browser or reference tests')
     lint()
+    client_smoke()
     if args.lint:
         return
     run('cargo', 'test', '--locked', '--offline', '--features', 'ui', '--all-targets', '-j', '2')

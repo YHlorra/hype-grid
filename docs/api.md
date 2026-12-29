@@ -1,5 +1,59 @@
 # 接入 HYPE Grid
 
+## 应用和 Agent 只读客户端
+
+内置页面可选，JSON 和 SSE 接口不依赖 CRT、Node.js 或前端构建。先运行离线模拟，按输出地址中的端口接入。
+
+```sh
+cargo run --locked -- demo --port 0
+python examples/workbench/client.py 50178
+```
+
+将 `50178` 换成实际端口。[标准库客户端](../examples/workbench/client.py)提供 `Client(read_json)`，应用或 Agent 只需实现一个 `read_json(path)`。它返回 JSON 解码后的值，并在非成功响应时抛出异常。客户端只生成下面四个接口中的 JSON 查询路径，不管理引擎或账户。
+
+```python
+from examples.workbench.client import Client, LocalJSON
+
+client = Client(LocalJSON(50178).read_json)
+snapshot = client.snapshot()
+rows = client.history(limit=20)
+previous = client.history(before=rows[0]['seq'], limit=20) if rows else []
+```
+
+也可使用 `Client(app.read_json)` 接入已有只读代理。默认只接受 `simulation` 快照。公开行情模拟须显式使用 `Client(app.read_json, modes=('paper',))`，已有实盘监控须显式使用 `modes=('live',)`。实盘认证由应用在本机受保护的传输层处理，不能把密码放进 URL、命令行、Agent 提示词或展示内容。示例 `LocalJSON` 使用直连回环 HTTP，无代理、无重定向，只适用于无需认证的模拟服务。
+
+`client.candles('1h')` 查询闭合 K 线，支持 `1m`、`30m`、`1h` 和 `1d`。该接口在离线模拟和回放返回 404，调用方应展示缺失状态。快照本身已经包含用于决策的闭合半小时线。金额和数量保留十进制字符串，应用计算时使用 `decimal.Decimal`。
+
+## 自定义前端与 SSE
+
+自定义前端直接使用只读 JSON，或经应用自己的同源代理访问。原生图表并非接入前提。SSE 使用 `GET /v1/events`，消息只通知提交序号，不携带交易权限或完整快照。
+
+1. 首次连接先获取最新快照，SSE 建连或重连后再读取一次，补齐两次操作之间的提交。
+2. 收到序号后读取最新快照。需要精确回看时请求 `snapshot(seq=N)`，若并发提交已推进，最新快照的序号可能更大。
+3. 跳号时通过历史分页补查摘要。`paper` 在同一序号可更新断线状态，因此不能只按序号丢弃同序号通知。
+4. 断开后重连并重新读取快照。SSE 存活、行情新鲜、账户核实是不同事实。
+
+命令行示例只读取一次 SSE 及其精确快照，然后退出，不保留后台进程。完整接口和字段约束见下文。
+
+## 只读 HTTP
+
+| GET 请求 | 返回内容 |
+|---|---|
+| `/v1/snapshot` | 最新快照。加 `?seq=48` 精确回看第 48 次提交 |
+| `/v1/history?before=11&limit=3` | 小于 11 的最近三条摘要，按序号升序返回。省略 `before` 从最新一页开始。`limit` 默认 100，允许 1 至 200。下一页用首条 `seq` 作 `before` |
+| `/v1/candles?interval=1m\|30m\|1h\|1d` | `paper` 与实盘读取当前市场最近最多 160 根闭合线，忽略尚未闭合的尾线，格式同快照 `candles`。`interval` 只接受所列四种值，`1m` 缓存 15 秒，其余缓存 60 秒。模拟与回放直接返回 404，上游异常返回 503 |
+| `/v1/events` | SSE 消息 `data: {"seq":48}`。首次连接和序号变化时重新取快照，跳号时用历史接口补查。`paper` 断线或恢复可在同一序号更新 |
+| `/v1/snapshot?close=T&seq=N` | 实盘专用。读取 `seq ≤ N` 且 `signal.closeMs` 等于 `T` 的首张快照。省略 `seq` 查到最新提交 |
+
+`Host` 必须是实际的 `127.0.0.1:端口`，若带 `Origin` 须同源。实盘还校验 Basic 认证及 `Sec-Fetch-Site`。参数错误返回 400，认证失败 401，来源错误 403，缺失快照 404，写请求 405，存储异常或实盘尚无可回看快照 503。`seq` 是小于 `9223372036854775807` 的正整数。
+
+- `mode` 为 `simulation`、`paper` 或 `live`。模拟序号对应决策，实盘序号对应数据库提交，同一收盘可有多次核账。推送连接正常不代表行情或账户已核实。
+- 时间为 UTC 毫秒。`candles` 中的 `t` 是起点，`T` 是末毫秒，闭合时刻为 `T + 1`。`signal.closeMs` 是最新收盘。恰在边界的实盘成交归入下一根，模拟按收盘结算。
+- 金额、数量和成交价是十进制字符串，指标如 `signal.step` 是数字。`funds` 中可用量、占用、预留或缺口为 `null` 时表示未知。持币扣除底仓和卖单占用后，实盘还受账户可用余额限制。
+- `funds.initialEquity` 为起始权益，`pnlUsdc` 为总权益减起始权益，`pnlPct` 为总盈亏占起始权益的百分比。旧快照可能缺少这些字段。
+- `orders[].onBook` 表示已确认挂单中，部分成交的剩余挂单也算。待撤、待核实或已收到全成交回执但未核齐逐笔成交时，均不画当前挂单线，仍保留资金占用。旧快照可能缺少此字段。实盘 `id` 只在当前快照有效，跨快照用 `key`。卖单 `allocation` 列出批次 `lots`、手续费预留 `feeReserve` 和最低卖价 `minPrice`。缺失明细时不能用全账户均价代替。
+- `monitor.observedAt` 是实盘观测时间，`lastSync` 是上次核账时间。实盘每张快照最多带 160 根闭合线、160 笔成交和 160 条状态。更早的快照可跨重启读取。首个信号前的摘要、未记录的盘中变化没有对应图表。
+
 ## 独立 Rust 核心
 
 在仓库根目录运行 `cargo run --locked --no-default-features --example core`。[示例](../examples/core.rs)比较恢复前后的下一次信号，成功时打印 `checkpoint verified`。相邻项目可以在 `Cargo.toml` 的 `[dependencies]` 下加入这一行。
@@ -28,23 +82,4 @@ python examples/workbench/client.py 50178
 
 模拟器允许同源及 `http://127.0.0.1:*` 祖先页。让框内页面自己读取数据，父页不要跨端口请求 API。实盘只允许同源嵌入，不能用上述跨端口示例。监控认证与凭据管理见[运行指南](operations.md)。
 
-本机反向代理可将整个模拟器挂在同一前缀下。例如访问 `/proxy/ui/embed` 或 `/proxy/ui/embed/` 时，静态资源和只读接口分别使用 `/proxy/ui/assets/` 和 `/proxy/ui/v1/`。代理转发时移除前缀，并保留下文的本机访问限制。
-
-## 只读 HTTP
-
-| GET 请求 | 返回内容 |
-|---|---|
-| `/v1/snapshot` | 最新快照。加 `?seq=48` 精确回看第 48 次提交 |
-| `/v1/history?before=11&limit=3` | 小于 11 的最近三条摘要，按序号升序返回。省略 `before` 从最新一页开始。`limit` 默认 100，允许 1 至 200。下一页用首条 `seq` 作 `before` |
-| `/v1/candles?interval=1m\|30m\|1h\|1d` | `paper` 与实盘读取当前市场最近最多 160 根闭合线，忽略尚未闭合的尾线，格式同快照 `candles`。`interval` 只接受所列四种值，`1m` 缓存 15 秒，其余缓存 60 秒。模拟与回放直接返回 404，上游异常返回 503 |
-| `/v1/events` | SSE 消息 `data: {"seq":48}`。首次连接和序号变化时重新取快照，跳号时用历史接口补查。`paper` 断线或恢复可在同一序号更新 |
-| `/v1/snapshot?close=T&seq=N` | 实盘专用。读取 `seq ≤ N` 且 `signal.closeMs` 等于 `T` 的首张快照。省略 `seq` 查到最新提交 |
-
-`Host` 必须是实际的 `127.0.0.1:端口`，若带 `Origin` 须同源。实盘还校验 Basic 认证及 `Sec-Fetch-Site`。参数错误返回 400，认证失败 401，来源错误 403，缺失快照 404，写请求 405，存储异常或实盘尚无可回看快照 503。`seq` 是小于 `9223372036854775807` 的正整数。
-
-- `mode` 为 `simulation`、`paper` 或 `live`。模拟序号对应决策，实盘序号对应数据库提交，同一收盘可有多次核账。推送连接正常不代表行情或账户已核实。
-- 时间为 UTC 毫秒。`candles` 中的 `t` 是起点，`T` 是末毫秒，闭合时刻为 `T + 1`。`signal.closeMs` 是最新收盘。恰在边界的实盘成交归入下一根，模拟按收盘结算。
-- 金额、数量和成交价是十进制字符串，指标如 `signal.step` 是数字。`funds` 中可用量、占用、预留或缺口为 `null` 时表示未知。持币扣除底仓和卖单占用后，实盘还受账户可用余额限制。
-- `funds.initialEquity` 为起始权益，`pnlUsdc` 为总权益减起始权益，`pnlPct` 为总盈亏占起始权益的百分比。旧快照可能缺少这些字段。
-- `orders[].onBook` 表示已确认挂单中，部分成交的剩余挂单也算。待撤、待核实或已收到全成交回执但未核齐逐笔成交时，均不画当前挂单线，仍保留资金占用。旧快照可能缺少此字段。实盘 `id` 只在当前快照有效，跨快照用 `key`。卖单 `allocation` 列出批次 `lots`、手续费预留 `feeReserve` 和最低卖价 `minPrice`。缺失明细时不能用全账户均价代替。
-- `monitor.observedAt` 是实盘观测时间，`lastSync` 是上次核账时间。实盘每张快照最多带 160 根闭合线、160 笔成交和 160 条状态。更早的快照可跨重启读取。首个信号前的摘要、未记录的盘中变化没有对应图表。
+本机反向代理可将整个模拟器挂在同一前缀下。例如访问 `/proxy/ui/embed` 或 `/proxy/ui/embed/` 时，静态资源和只读接口分别使用 `/proxy/ui/assets/` 和 `/proxy/ui/v1/`。代理转发时移除前缀，并保留本机访问限制。

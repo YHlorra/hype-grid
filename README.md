@@ -46,7 +46,18 @@ cargo run --locked --features ui -- replay .research-cache/bars.json --port 0
 cargo run --locked --features ui -- replay .research-cache/bars.json --once
 ```
 
-Use `paper` for public mainnet prices with simulated orders. To embed the chart or read snapshots, see the [local API](docs/api.md).
+Use `paper` for public mainnet prices with simulated orders.
+
+## Connect an app or agent
+
+The built-in UI is optional. Run the local JSON and SSE server without `--features ui`, Node.js or a frontend build.
+
+```sh
+cargo run --locked -- demo --port 0
+python examples/workbench/client.py 50178
+```
+
+Replace `50178` with the printed port. The Python stdlib [adapter](examples/workbench/client.py) accepts a single `read_json(path)` function and exposes `snapshot()`, `history()` and `candles()`. Supply your app's read-only proxy or `LocalJSON(port).read_json`. It expects simulation by default. It never starts an engine or sends trade commands. The [API guide](docs/api.md) covers custom frontends, SSE ordering, explicit mode selection and optional iframe embedding. Public candle requests require `paper` or a live monitor. Offline demo and replay return 404 for that endpoint.
 
 The Rust core has **five direct dependencies** and runs without the application or GUI features.
 

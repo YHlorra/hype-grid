@@ -44,7 +44,18 @@ cargo run --locked --features ui -- replay .research-cache/bars.json --port 0
 cargo run --locked --features ui -- replay .research-cache/bars.json --once
 ```
 
-换成 `paper` 可用主网公开行情模拟交易。嵌入图表或读取快照，见[本机接口](docs/api.md)。
+换成 `paper` 可用主网公开行情模拟交易。
+
+## 接入应用或 Agent
+
+内置界面可选。不加 `--features ui` 即可运行本机 JSON 与 SSE 服务，无需 Node.js 或构建前端。
+
+```sh
+cargo run --locked -- demo --port 0
+python examples/workbench/client.py 50178
+```
+
+将 `50178` 换成程序打印的端口。Python 标准库[适配器](examples/workbench/client.py)只需一个 `read_json(path)` 函数，就能调用 `snapshot()`、`history()` 和 `candles()`。可以传入应用的只读代理，也可用 `LocalJSON(port).read_json`。默认只接受模拟模式，不启动引擎、不发送交易命令。[接口指南](docs/api.md)说明自定义前端、SSE 时序、显式选择模式及可选的 iframe 接入。独立 K 线请求需要 `paper` 或实盘监控，离线模拟与回放在该接口返回 404。
 
 Rust 核心只有 **5 个直接依赖**，无需启用应用或界面功能即可运行。
 
