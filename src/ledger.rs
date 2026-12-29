@@ -148,6 +148,10 @@ pub struct Order {
     terminal: Option<D>,
 }
 impl Order {
+    fn close(&mut self) {
+        self.phase = Phase::Closed;
+        self.support = false;
+    }
     pub fn remaining(&self) -> D {
         if self.phase == Phase::Closed {
             ZERO
@@ -643,7 +647,7 @@ impl Ledger {
         if o.oid.is_some() || !matches!(o.phase, Phase::Prepared | Phase::Unknown) {
             return Err(Risk::Conflict);
         }
-        o.phase = Phase::Closed;
+        o.close();
         o.terminal = Some(ZERO);
         Ok(())
     }
@@ -696,11 +700,11 @@ impl Ledger {
             return Err(Risk::Conflict);
         }
         o.terminal = Some(cumulative);
-        o.phase = if cumulative == o.filled {
-            Phase::Closed
+        if cumulative == o.filled {
+            o.close();
         } else {
-            Phase::Reconciling
-        };
+            o.phase = Phase::Reconciling;
+        }
         Ok(())
     }
     pub fn fill(&mut self, id: &str, f: Fill) -> Result<bool, Risk> {
@@ -833,7 +837,7 @@ impl Ledger {
         };
         o.filled += f.qty;
         if o.filled == o.qty || o.terminal == Some(o.filled) {
-            o.phase = Phase::Closed;
+            o.close();
             o.terminal = Some(o.filled);
         }
         self.cash = cash;

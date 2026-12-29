@@ -100,6 +100,32 @@ fn order_identity_partial_and_unknown_status() {
     );
 }
 #[test]
+fn order_status_post_only_rechecks_but_hard_rejections_pause() {
+    let m = mainnet_fixture();
+    let mut v = json!({"status":"order","order":{"order":order(),"status":"badAloPxRejected","statusTimestamp":1100}});
+    v["order"]["order"]["sz"] = json!("2");
+    for (name, expected) in [
+        ("badAloPxRejected", OrderState::Rejected),
+        ("rejected", OrderState::RejectedPause),
+        ("tickRejected", OrderState::RejectedPause),
+        ("minTradeNtlRejected", OrderState::RejectedPause),
+        ("minTradeSpotNtlRejected", OrderState::RejectedPause),
+        ("insufficientSpotBalanceRejected", OrderState::RejectedPause),
+        ("oracleRejected", OrderState::RejectedPause),
+    ] {
+        v["order"]["status"] = json!(name);
+        assert_eq!(
+            account::parse_status(&m, OrderId::Oid(7), &v)
+                .unwrap()
+                .state,
+            expected
+        );
+        v["order"]["order"]["sz"] = json!("1");
+        assert!(account::parse_status(&m, OrderId::Oid(7), &v).is_err());
+        v["order"]["order"]["sz"] = json!("2");
+    }
+}
+#[test]
 fn manual_order_holds_and_spot_fee_rates() {
     let m = mainnet_fixture();
     let l = Ledger::new("test".into(), Limits::simulation(), vec![]).unwrap();
@@ -129,18 +155,46 @@ fn unified_spot_only() -> Value {
 }
 
 #[test]
-fn unified_spot_only_accepts_full_usdc_and_optional_availability() {
+fn unified_spot_only_requires_full_usdc_and_spot_orders() {
     for balances in [
         json!({"tokenToAvailableAfterMaintenance": [[0, "48.08"]]}),
         json!({"tokenToAvailableAfterMaintenance": [[0, "48.09"], [150, "1"]]}),
-        json!({"tokenToAvailableAfterMaintenance": [[150, "1"]]}),
-        json!({"tokenToAvailableAfterMaintenance": []}),
-        json!({"tokenToAvailableAfterMaintenance": null}),
+    ] {
+        for orders in [json!([]), json!([order()]), json!([{"coin": "HYPE/USDC"}])] {
+            assert_eq!(
+                account::verify_unified_spot_only(
+                    &unified_spot_only(),
+                    &balances,
+                    &orders,
+                    dec!(48.08)
+                ),
+                Ok(())
+            );
+        }
+    }
+}
+
+#[test]
+fn unified_spot_only_rejects_perp_or_malformed_orders() {
+    for orders in [
+        json!(null),
         json!({}),
+        json!([null]),
+        json!([{}]),
+        json!([{"coin": ""}]),
+        json!([{"coin": 107}]),
+        json!([{"coin": "BTC"}]),
+        json!([{"coin": "HYPE"}]),
+        json!([order(), {"coin": "ETH"}]),
     ] {
         assert_eq!(
-            account::verify_unified_spot_only(&unified_spot_only(), &balances, dec!(48.08)),
-            Ok(())
+            account::verify_unified_spot_only(
+                &unified_spot_only(),
+                &json!({"tokenToAvailableAfterMaintenance": [[0, "48.08"]]}),
+                &orders,
+                dec!(48.08)
+            ),
+            Err(VenueError::Account)
         );
     }
 }
@@ -151,7 +205,12 @@ fn unified_spot_only_rejects_positions_or_missing_position_evidence() {
         let mut clearinghouse = unified_spot_only();
         clearinghouse["assetPositions"] = positions;
         assert_eq!(
-            account::verify_unified_spot_only(&clearinghouse, &json!({}), dec!(48.08)),
+            account::verify_unified_spot_only(
+                &clearinghouse,
+                &json!({"tokenToAvailableAfterMaintenance": [[0, "48.08"]]}),
+                &json!([]),
+                dec!(48.08)
+            ),
             Err(VenueError::Account)
         );
     }
@@ -161,7 +220,12 @@ fn unified_spot_only_rejects_positions_or_missing_position_evidence() {
         .unwrap()
         .remove("assetPositions");
     assert_eq!(
-        account::verify_unified_spot_only(&clearinghouse, &json!({}), dec!(48.08)),
+        account::verify_unified_spot_only(
+            &clearinghouse,
+            &json!({"tokenToAvailableAfterMaintenance": [[0, "48.08"]]}),
+            &json!([]),
+            dec!(48.08)
+        ),
         Err(VenueError::Account)
     );
 }
@@ -185,7 +249,12 @@ fn unified_spot_only_rejects_nonzero_or_malformed_margin_evidence() {
             let mut clearinghouse = unified_spot_only();
             *clearinghouse.pointer_mut(path).unwrap() = value;
             assert_eq!(
-                account::verify_unified_spot_only(&clearinghouse, &json!({}), dec!(48.08)),
+                account::verify_unified_spot_only(
+                    &clearinghouse,
+                    &json!({"tokenToAvailableAfterMaintenance": [[0, "48.08"]]}),
+                    &json!([]),
+                    dec!(48.08)
+                ),
                 Err(VenueError::Account),
                 "{path}"
             );
@@ -199,7 +268,12 @@ fn unified_spot_only_rejects_nonzero_or_malformed_margin_evidence() {
         let mut clearinghouse = unified_spot_only();
         clearinghouse.as_object_mut().unwrap().remove(missing);
         assert_eq!(
-            account::verify_unified_spot_only(&clearinghouse, &json!({}), dec!(48.08)),
+            account::verify_unified_spot_only(
+                &clearinghouse,
+                &json!({"tokenToAvailableAfterMaintenance": [[0, "48.08"]]}),
+                &json!([]),
+                dec!(48.08)
+            ),
             Err(VenueError::Account)
         );
     }
@@ -211,6 +285,7 @@ fn unified_spot_only_rejects_usdc_haircut() {
         account::verify_unified_spot_only(
             &unified_spot_only(),
             &json!({"tokenToAvailableAfterMaintenance": [[0, "48.07"]]}),
+            &json!([]),
             dec!(48.08)
         ),
         Err(VenueError::Account)
@@ -219,13 +294,23 @@ fn unified_spot_only_rejects_usdc_haircut() {
 
 #[test]
 fn unified_spot_only_rejects_malformed_availability_and_duplicate_usdc() {
-    for balances in [json!(null), json!([])] {
+    for balances in [json!(null), json!([]), json!({})] {
         assert_eq!(
-            account::verify_unified_spot_only(&unified_spot_only(), &balances, dec!(48.08)),
+            account::verify_unified_spot_only(
+                &unified_spot_only(),
+                &balances,
+                &json!([]),
+                dec!(48.08)
+            ),
             Err(VenueError::Account)
         );
     }
     for available in [
+        json!(null),
+        json!([]),
+        json!([[150, "1"]]),
+        json!([[0, "48.08"], [150, "-0.000001"]]),
+        json!([[0, "48.08"], [150, "0.00000000000000000000000000001"]]),
         json!({}),
         json!("48.08"),
         json!([null]),
@@ -244,9 +329,28 @@ fn unified_spot_only_rejects_malformed_availability_and_duplicate_usdc() {
             account::verify_unified_spot_only(
                 &unified_spot_only(),
                 &json!({"tokenToAvailableAfterMaintenance": available}),
+                &json!([]),
                 dec!(48.08)
             ),
             Err(VenueError::Account)
         );
     }
+}
+
+#[test]
+fn signer_reserves_full_role_query_weight_and_cancellation_headroom() {
+    let venue = Venue::new(Network::Mainnet).unwrap();
+    let used = reserve(921, 1060).unwrap();
+    assert_eq!(venue.reserve_signer(), Err(VenueError::RateLimit));
+    // Reducing a prior reservation by one makes exactly 140 available.
+    used.store(920, Ordering::Relaxed);
+    venue.reserve_signer().unwrap();
+    let signer = REQUESTS.lock().unwrap().back().unwrap().1.clone();
+    assert_eq!(signer.load(Ordering::Relaxed), 140);
+    assert!(reserve(1, 1060).is_err());
+    let cancellations = reserve(140, 1200).unwrap();
+    assert!(reserve(1, 1200).is_err());
+    signer.store(0, Ordering::Relaxed);
+    used.store(0, Ordering::Relaxed);
+    cancellations.store(0, Ordering::Relaxed);
 }

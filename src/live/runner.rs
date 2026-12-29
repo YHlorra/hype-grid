@@ -154,10 +154,12 @@ impl Driver {
                 )?
             }
         } else {
-            self.run.alarm = Some(if proof.capacity == 0 {
-                "address_limit".into()
-            } else {
-                format!("{access:?}")
+            self.run.alarm.get_or_insert_with(|| {
+                if proof.capacity == 0 {
+                    "address_limit".into()
+                } else {
+                    format!("{access:?}")
+                }
             });
             None
         };

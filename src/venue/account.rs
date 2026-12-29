@@ -45,6 +45,7 @@ pub enum OrderState {
     Filled,
     Canceled,
     Rejected,
+    RejectedPause,
 }
 #[derive(Debug, PartialEq, Eq)]
 pub struct OrderStatus {
@@ -96,7 +97,7 @@ impl AccountClient<'_> {
         let fees = parse_fees(&rates)?;
         let (account, open) = parse_account(self.market, ledger, &balances, &orders)?;
         if let Some(clearinghouse) = clearinghouse {
-            verify_unified_spot_only(&clearinghouse, &balances, account.total_cash)?;
+            verify_unified_spot_only(&clearinghouse, &balances, &orders, account.total_cash)?;
         }
         Ok(Snapshot {
             account,
@@ -121,6 +122,7 @@ impl AccountClient<'_> {
 pub(super) fn verify_unified_spot_only(
     clearinghouse: &Value,
     balances: &Value,
+    orders: &Value,
     total_cash: D,
 ) -> Result<()> {
     if !clearinghouse["assetPositions"]
@@ -140,26 +142,36 @@ pub(super) fn verify_unified_spot_only(
             return Err(VenueError::Account);
         }
     }
-    if let Some(available) = balances
-        .as_object()
-        .ok_or(VenueError::Account)?
+    let available = balances
         .get("tokenToAvailableAfterMaintenance")
-        .filter(|value| !value.is_null())
-    {
-        let mut seen_usdc = false;
-        for entry in available.as_array().ok_or(VenueError::Account)? {
-            let pair = entry.as_array().ok_or(VenueError::Account)?;
-            if pair.len() != 2 {
+        .and_then(Value::as_array)
+        .filter(|entries| !entries.is_empty())
+        .ok_or(VenueError::Account)?;
+    let mut seen_usdc = false;
+    for entry in available {
+        let pair = entry.as_array().ok_or(VenueError::Account)?;
+        if pair.len() != 2 {
+            return Err(VenueError::Account);
+        }
+        let token = pair[0].as_u64().ok_or(VenueError::Account)?;
+        let amount = decimal(&pair[1]).map_err(|_| VenueError::Account)?;
+        if amount < D::ZERO {
+            return Err(VenueError::Account);
+        }
+        if token == 0 {
+            if seen_usdc || amount < total_cash {
                 return Err(VenueError::Account);
             }
-            let token = pair[0].as_u64().ok_or(VenueError::Account)?;
-            let amount = decimal(&pair[1]).map_err(|_| VenueError::Account)?;
-            if token == 0 {
-                if seen_usdc || amount < total_cash {
-                    return Err(VenueError::Account);
-                }
-                seen_usdc = true;
-            }
+            seen_usdc = true;
+        }
+    }
+    if !seen_usdc {
+        return Err(VenueError::Account);
+    }
+    for order in orders.as_array().ok_or(VenueError::Account)? {
+        let coin = order["coin"].as_str().ok_or(VenueError::Account)?;
+        if coin.is_empty() || !(coin.starts_with('@') || coin.contains('/')) {
+            return Err(VenueError::Account);
         }
     }
     Ok(())
@@ -346,16 +358,16 @@ pub(super) fn parse_status(m: &Market, key: OrderId<'_>, v: &Value) -> Result<Or
         | "delistedCanceled"
         | "liquidatedCanceled"
         | "scheduledCancel" => Canceled,
+        "badAloPxRejected" if order.remaining == order.qty => Rejected,
         "rejected"
         | "tickRejected"
         | "minTradeNtlRejected"
         | "minTradeSpotNtlRejected"
-        | "badAloPxRejected"
         | "insufficientSpotBalanceRejected"
         | "oracleRejected"
             if order.remaining == order.qty =>
         {
-            Rejected
+            RejectedPause
         }
         _ => return Err(VenueError::UnknownOrder),
     };

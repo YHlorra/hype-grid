@@ -12,7 +12,8 @@ import zipfile
 ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / 'dist'
 BIN = ROOT / 'target/release/hype-grid.exe'
-FILES = ['.gitignore', '.github/workflows/check.yml', 'AGENTS.md', 'Cargo.toml', 'Cargo.lock',
+FILES = ['.gitignore', '.github/workflows/check.yml', '.github/workflows/release.yml',
+         'AGENTS.md', 'Cargo.toml', 'Cargo.lock',
          'LICENSE', 'THIRD_PARTY_NOTICES.txt', 'README.md', 'README.zh-CN.md', 'docs/api.md',
          'docs/operations.md', 'docs/run-log.md', 'docs/build-in-public.md', 'docs/screens/walkthrough.mp4',
          'web/index.html', 'web/package.json', 'web/package-lock.json', 'web/vite.config.ts',
@@ -97,7 +98,8 @@ def main():
         snap = json.loads(output)
         assert snap['seq'] == 144 and snap['mode'] == 'simulation' and snap['fills']
         print('extracted demo', snap['seq'], len(snap['fills']))
-    (OUT / 'SHA256SUMS.txt').write_text(''.join(f'{digest(z.read_bytes())}  {z.name}\n' for z in (source, windows)), encoding='utf-8')
+    (OUT / 'SHA256SUMS.txt').write_text(''.join(f'{digest(z.read_bytes())}  {z.name}\n' for z in (source, windows)),
+                                        encoding='utf-8', newline='\n')
 
 
 if __name__ == '__main__':

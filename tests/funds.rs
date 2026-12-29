@@ -1,7 +1,7 @@
 //! Synthetic exchange evidence only. Exercise the public ledger and planner.
 use hype_grid::{
     BAR_MS,
-    ledger::{Account, Due, Fill, Ledger, Limits, Lot, Phase, Purpose, Risk, Token},
+    ledger::{Account, Due, Fill, Ledger, Limits, Lot, Order, Phase, Purpose, Risk, Token},
     market::{
         Side::{self, Buy, Sell},
         mainnet_fixture,
@@ -729,6 +729,44 @@ fn reserve_support_is_one_minimum_bid_only_when_no_regular_bid_fits() {
     l.set_crash(true);
     assert!(should_cancel(l.order(&id).unwrap(), 0, true, false));
     assert_eq!(l.grid(&m, &a, b, &s), Err(Risk::Protected));
+}
+
+#[test]
+fn support_exception_is_transient_and_cleared_on_every_close() {
+    fn round_trip(order: &Order) -> Order {
+        serde_json::from_slice(&serde_json::to_vec(order).unwrap()).unwrap()
+    }
+
+    let m = mainnet_fixture();
+    let b = book(BAR_MS);
+    let mut l = ledger();
+    let mut a = l.simulated_account();
+    a.free_cash = dec!(75);
+    let bid = l.grid(&m, &a, b, &signal(1)).unwrap().remove(0);
+    assert_eq!((bid.side, bid.purpose), (Buy, Purpose::Support));
+    let qty = bid.qty;
+    let id = l.prepare(&m, &a, b.bounds(&l), bid).unwrap();
+    l.dispatch_checked(&id, &a).unwrap();
+    let mut rejected = l.clone();
+    rejected.rejected(&id).unwrap();
+
+    l.ack(&id, 7).unwrap();
+    let open = l.order(&id).unwrap();
+    let funds = l.available(&a).unwrap();
+    assert!(l.buy_funded(open, &funds));
+    assert!(!l.buy_funded(&round_trip(open), &funds));
+
+    let mut canceled = l.clone();
+    canceled.terminal(&id, 7, D::ZERO).unwrap();
+    let mut partial = l.clone();
+    partial.terminal(&id, 7, dec!(0.01)).unwrap();
+    partial.fill(&id, buy(7, dec!(0.01), BAR_MS + 1)).unwrap();
+    l.fill(&id, buy(7, qty, BAR_MS + 1)).unwrap();
+    for closed in [rejected, canceled, partial, l] {
+        let order = closed.order(&id).unwrap();
+        assert_eq!(order.phase, Phase::Closed);
+        assert_eq!(&round_trip(order), order);
+    }
 }
 
 #[test]

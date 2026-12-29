@@ -2,9 +2,14 @@ name: Check
 on: [push, pull_request]
 permissions:
   contents: read
+env:
+  PYTHONUTF8: '1'
 jobs:
   offline:
-    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
@@ -17,6 +22,7 @@ jobs:
         with:
           python-version: '3.12'
       - name: Prepare build and browser dependencies
+        shell: bash
         run: |
           rustup component add rustfmt clippy
           cargo fetch --locked
@@ -25,3 +31,6 @@ jobs:
           python -m playwright install --with-deps chromium
       - name: Check public sources and run isolated simulations
         run: python -B tools/check.py --browser
+      - name: Verify Windows distribution notices
+        if: runner.os == 'Windows'
+        run: python -B tools/licenses.py --check

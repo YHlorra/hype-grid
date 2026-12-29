@@ -1,0 +1,80 @@
+name: Draft release
+on:
+  push:
+    tags: ['v*']
+permissions:
+  contents: read
+env:
+  PYTHONUTF8: '1'
+
+jobs:
+  verify:
+    strategy:
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Prepare build and browser dependencies
+        shell: bash
+        run: |
+          rustup component add rustfmt clippy
+          cargo fetch --locked
+          npm --prefix web ci
+          python -m pip install playwright==1.62.0
+          python -m playwright install --with-deps chromium
+      - name: Check public sources and run isolated simulations
+        run: python -B tools/check.py --browser
+      - name: Build release with embedded UI
+        run: cargo build --locked --offline --release --features ui
+      - name: Verify Windows distribution notices
+        if: runner.os == 'Windows'
+        run: python -B tools/licenses.py --check
+      - name: Test the release binary in Chromium
+        if: runner.os == 'Windows'
+        run: python -B tools/browser_test.py --release
+      - name: Package and test extracted demo
+        if: runner.os == 'Windows'
+        run: python -B tools/package.py
+      - uses: actions/upload-artifact@v4
+        if: runner.os == 'Windows'
+        with:
+          name: release-assets
+          if-no-files-found: error
+          path: |
+            dist/hype-grid-source.zip
+            dist/hype-grid-windows-x64.zip
+            dist/SHA256SUMS.txt
+            THIRD_PARTY_NOTICES.txt
+
+  draft:
+    needs: verify
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-assets
+      - name: Check both archives
+        working-directory: dist
+        run: sha256sum -c SHA256SUMS.txt
+      - uses: softprops/action-gh-release@v2
+        with:
+          draft: true
+          generate_release_notes: true
+          fail_on_unmatched_files: true
+          files: |
+            dist/hype-grid-source.zip
+            dist/hype-grid-windows-x64.zip
+            dist/SHA256SUMS.txt
+            THIRD_PARTY_NOTICES.txt

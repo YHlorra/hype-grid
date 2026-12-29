@@ -443,6 +443,86 @@ fn evidence(d: &Driver) -> hype_grid::reconcile::Evidence {
     }
 }
 #[test]
+fn lost_rejection_receipt_pauses_and_withdraws_only_for_hard_rejections() {
+    use hype_grid::ledger::{Due, Purpose};
+
+    for state in [OrderState::Rejected, OrderState::RejectedPause] {
+        let (_dir, mut d, binding, mut snap) = test_driver();
+        let m = mainnet_fixture();
+        let now = d.run.last_sync;
+        let mut facts = evidence(&d);
+        // Replace one bid and lose the HTTP receipt while the other orders stay open.
+        let status = facts
+            .statuses
+            .iter_mut()
+            .find(|s| s.order.side == Side::Buy)
+            .unwrap();
+        let row = &mut status.order;
+        d.run
+            .ledger
+            .terminal(row.cloid.as_deref().unwrap(), row.oid, dec!(0))
+            .unwrap();
+        snap.account = d.run.ledger.simulated_account();
+        d.run.reset = false;
+        d.run.queue.push_back(Due {
+            side: row.side,
+            price: row.price,
+            qty: row.qty,
+            time: now,
+            purpose: Purpose::Grid,
+        });
+        let (id, action) = d
+            .run
+            .place(&m, &d.model, &snap, d.book.unwrap())
+            .unwrap()
+            .unwrap();
+        let pending = d.run.reserve(id.clone(), action, now, now + 5000).unwrap();
+        d.run.outcome(&pending, Outcome::Unknown).unwrap();
+        assert_eq!(d.run.ledger.order(&id).unwrap().phase, Phase::Unknown);
+        assert!(d.run.backoff.contains_key(&id));
+        row.oid = 700;
+        row.cloid = Some(id.clone());
+        status.state = state;
+        status.time = now + 1;
+        d.run.audit(&m, &facts).unwrap();
+        assert_eq!(d.run.ledger.order(&id).unwrap().phase, Phase::Closed);
+        assert!(d.run.backoff.is_empty());
+        if state == OrderState::RejectedPause {
+            assert_eq!(d.run.alarm.as_deref(), Some("rejected_review"));
+            assert_eq!(d.run.authority.intent(), Intent::Paused);
+        }
+        d.run.confirm(&snap, now + 2).unwrap();
+        if state == OrderState::RejectedPause {
+            assert_eq!(d.run.authority.intent(), Intent::Paused);
+            assert_eq!(d.run.alarm.as_deref(), Some("rejected_review"));
+            let active = d
+                .run
+                .ledger
+                .active()
+                .map(|o| o.id.clone())
+                .collect::<Vec<_>>();
+            assert!(!active.is_empty());
+            assert_eq!(d.run.withdrawals, active);
+            assert!(d.run.reset && d.run.queue.is_empty());
+            let restored: Session =
+                serde_json::from_slice(&serde_json::to_vec(&d.run).unwrap()).unwrap();
+            assert_eq!(restored.authority.intent(), Intent::Paused);
+            assert_eq!(restored.alarm.as_deref(), Some("rejected_review"));
+            assert_eq!(restored.withdrawals, d.run.withdrawals);
+            assert_eq!(
+                d.run.access(&binding, now + 2, true),
+                Access::CancelOnly(Block::Paused)
+            );
+        } else {
+            assert_eq!(d.run.authority.intent(), Intent::Running);
+            assert!(d.run.withdrawals.is_empty());
+            assert_ne!(d.run.alarm.as_deref(), Some("rejected_review"));
+            assert_eq!(d.run.access(&binding, now + 2, true), Access::Trading);
+        }
+    }
+}
+
+#[test]
 fn filled_receipt_holds_funds_off_book_until_trades_reconcile() {
     use hype_grid::ledger::{Fill, Token};
     let (_dir, mut d, binding, mut snap) = test_driver();

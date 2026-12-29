@@ -207,9 +207,10 @@ fn closed_page(v: &Value, market: &Market, start: i64, until: i64) -> Result<Vec
     Ok(bars)
 }
 
+static REQUESTS: Mutex<VecDeque<(Instant, Arc<AtomicU32>)>> = Mutex::new(VecDeque::new());
+
 /// Reserve headroom for order checks and cancellations across all clients in the process.
 fn reserve(weight: u32, ceiling: u32) -> Result<Arc<AtomicU32>> {
-    static REQUESTS: Mutex<VecDeque<(Instant, Arc<AtomicU32>)>> = Mutex::new(VecDeque::new());
     let mut q = REQUESTS.lock().map_err(|_| VenueError::RateLimit)?;
     while q
         .front()
@@ -247,9 +248,9 @@ impl Venue {
             .map_err(|_| VenueError::Transport)?;
         Ok(Self { network, http })
     }
-    /// The isolated signer independently makes three account-role queries.
+    /// The isolated signer queries userRole twice (60 each) and extraAgents once (20).
     pub fn reserve_signer(&self) -> Result<()> {
-        reserve(60, 1140).map(|_| ())
+        reserve(140, 1060).map(|_| ())
     }
     fn host(&self) -> &'static str {
         match self.network {

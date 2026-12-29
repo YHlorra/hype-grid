@@ -6,9 +6,13 @@
 
 **默认离线模拟**，行情由程序生成，订单只记在本地，无需钱包或 API Key。实盘功能仍在实验阶段，尚未用交易所账户完成全流程联测。请勿接入真实资金。
 
+![第 48 次决策触发急跌保护，网格只保留四档卖单](docs/screens/terminal.png)
+
 ## 启动模拟
 
-从源码运行需要稳定版 Rust、编译 SQLite 所需的 C 编译器、Node.js 22.12 或更高版本和 npm。已有 Windows x64 程序包，解压到可写目录，双击 `hype-grid.exe` 即可。GitHub 的 **Download ZIP** 提供源码。
+**Windows x64** 用户可在 [Releases](https://github.com/YHlorra/hype-grid/releases) 查找 `hype-grid-windows-x64.zip` 和 `SHA256SUMS.txt`。对照同名条目核验压缩包的 SHA-256 后，解压到可写目录，双击 `hype-grid.exe` 即可。GitHub 的 **Download ZIP** 提供源码。
+
+从源码构建需要 **Rust 1.89 或更高版本**、**Git**、编译 SQLite 所需的 C 编译器（**Windows 使用 MSVC C++ Build Tools**）、**Node.js 22.12 或更高版本**和 **npm**。
 
 ```sh
 git clone https://github.com/YHlorra/hype-grid.git
@@ -20,8 +24,6 @@ cargo run --locked --features ui -- demo --port 0
 
 打开控制台打印的本机地址。新账本从 **#48** 开始，每 5 秒推进一根 30 分钟 K 线。界面使用中文，时间按 UTC 显示。在控制台按 `Ctrl+C` 停止，再执行最后一行就能从 `runtime/` 续跑。
 
-![第 48 次决策触发急跌保护，网格只保留四档卖单](docs/screens/terminal.png)
-
 在 **#48**，急跌保护已经撤掉买单。持有的 6.4984 HYPE 中，底仓保护了 1 枚，四笔卖单占用了 5.49 枚，剩下可卖的只有 0.0084 枚。
 
 - 在「挂单」里点卖单的状态，查看[批次成本和最低卖价](docs/screens/allocation.png)。
@@ -30,10 +32,39 @@ cargo run --locked --features ui -- demo --port 0
 
 ## 换用真实行情
 
-把 Hyperliquid `candleSnapshot` 数组保存到 `.research-cache/bars.json`，其中需有 685 至 5,000 根连续闭合的 `@107` 半小时线。将启动命令中的 `demo --port 0` 换成 `replay .research-cache/bars.json --once` 即可回放。换成 `paper` 可用主网公开行情模拟交易。
+把 Hyperliquid `candleSnapshot` 数组保存到 `.research-cache/bars.json`，其中需有 685 至 5,000 根连续闭合的 `@107` 半小时线。在本机界面回放时运行以下命令。
 
-只用 Rust 核心，运行 `cargo run --locked --no-default-features --example core`。嵌入图表或读取快照，见[本机接口](docs/api.md)。
+```sh
+cargo run --locked --features ui -- replay .research-cache/bars.json --port 0
+```
 
-首次构建后，准备好 Python 3.11 或更高版本、rustfmt 和 Clippy，运行 `python -B tools/check.py`。加 `--lint` 只跑静态检查和前端测试。
+批量回放并输出最终 JSON 快照时加上 `--once`。
+
+```sh
+cargo run --locked --features ui -- replay .research-cache/bars.json --once
+```
+
+换成 `paper` 可用主网公开行情模拟交易。嵌入图表或读取快照，见[本机接口](docs/api.md)。
+
+Rust 核心只有 **5 个直接依赖**，无需启用应用或界面功能即可运行。
+
+```sh
+cargo run --locked --no-default-features --example core
+```
+
+## 常用术语
+
+| 术语 | 含义 |
+| --- | --- |
+| `Alo` | 只挂单的限价委托。若价格会立即吃单，交易所会拒绝。 |
+| `FIFO` | 先进先出。卖出时从符合条件的最早库存批次扣减。 |
+| `ATR / ER` | 平均真实波幅衡量波动，效率比率衡量价格走势的方向性。 |
+| 深跌专款 / Dip reserve | 从普通网格买入资金中预留的 USDC，释放和有限支撑买入条件见[操作指南](docs/operations.md)。 |
+| `cloid` | 客户端订单编号，回执丢失时用它查询订单、核对成交。 |
+| `userAbstraction` | 实盘前核验的 Hyperliquid 账户模式。支持的模式和仅现货要求见[操作指南](docs/operations.md)。 |
+
+## 本地检查
+
+首次构建后，准备好 Python 3.11 或更高版本、rustfmt 和 Clippy，运行 `python -B tools/check.py`。`--lint` 执行源码与依赖静态检查、Rust 格式检查和 Clippy、前端构建与测试，并在 Windows 上核验程序包许可证。完整检查还会运行 Rust 测试和离线冒烟测试。
 
 [操作与风险](docs/operations.md) · [回放证据](docs/run-log.md) · [开发手记](docs/build-in-public.md) · [MIT 许可证](LICENSE) · [第三方声明](THIRD_PARTY_NOTICES.txt)

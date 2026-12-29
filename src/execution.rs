@@ -253,7 +253,10 @@ impl Session {
         self.authority.reconnect();
         let old_cash = self.ledger.cash();
         let old_hype = self.ledger.hype();
-        let remainder = reconcile(&mut self.ledger, m, evidence)?;
+        let reconciled = reconcile(&mut self.ledger, m, evidence)?;
+        if reconciled.rejected_pause {
+            self.pause_rejected();
+        }
         // Late trades change actual lots and cash, but pre-rebuild obligations expired.
         self.ledger.due.retain(|d| d.time >= self.last_rebuild);
         self.backoff
@@ -265,7 +268,7 @@ impl Session {
             self.expected_hype += self.ledger.hype() - old_hype;
         }
         if !self.reset && !self.ledger.halted() && self.ledger.direction() == 0 {
-            self.queue.extend(remainder);
+            self.queue.extend(reconciled.due);
         }
         Ok(())
     }
@@ -335,7 +338,11 @@ impl Session {
             return Err(Risk::Facts);
         }
         self.last_sync = now;
-        self.alarm = None;
+        if self.alarm.as_deref() != Some("rejected_review")
+            || self.authority.intent() != crate::authority::Intent::Paused
+        {
+            self.alarm = None;
+        }
         self.backoff.clear();
         self.cancel_deadlines.clear();
         self.authority.reconciled();
@@ -606,6 +613,11 @@ impl Session {
         self.ledger.due = before.obligations().to_vec();
         self.queue = queue;
     }
+    fn pause_rejected(&mut self) {
+        self.authority.pause();
+        self.queue_risk(true);
+        self.alarm = Some("rejected_review".into());
+    }
     pub fn outcome(&mut self, p: &Pending, result: Outcome) -> Result<(), Risk> {
         match (&p.action, result) {
             (Action::Place(_), Outcome::Resting(oid)) => self.ledger.ack(&p.id, oid)?,
@@ -618,9 +630,7 @@ impl Session {
             }
             (Action::Place(_), Outcome::RejectedPause) => {
                 self.ledger.rejected(&p.id)?;
-                self.authority.pause();
-                self.queue_risk(true);
-                self.alarm = Some("rejected_review".into());
+                self.pause_rejected();
             }
             (Action::Place(_), Outcome::Rejected) => {
                 self.ledger.rejected(&p.id)?;

@@ -19,6 +19,12 @@ pub struct Evidence {
     pub fills: Result<Vec<Fill>, VenueError>,
 }
 
+#[derive(Debug)]
+pub struct Reconciled {
+    pub due: Vec<Due>,
+    pub rejected_pause: bool,
+}
+
 /// On error retain the entire ledger and invalidate readiness. On success persist
 /// the ledger, candidates and cursor together. An open cancellation stays pending.
 /// Check the account snapshot, current targets, authority and risk before reuse.
@@ -26,7 +32,7 @@ pub fn reconcile(
     ledger: &mut Ledger,
     market: &Market,
     evidence: &Evidence,
-) -> Result<Vec<Due>, Risk> {
+) -> Result<Reconciled, Risk> {
     if market != &evidence.market || market.sz_decimals != 2 || market.quantity(D::ONE).is_err() {
         return Err(Risk::Facts);
     }
@@ -75,7 +81,7 @@ pub fn reconcile(
             }
             OrderState::Filled => row.remaining == D::ZERO,
             OrderState::Canceled => row.remaining > D::ZERO,
-            OrderState::Rejected => {
+            OrderState::Rejected | OrderState::RejectedPause => {
                 row.remaining == row.qty && matches!(order.phase, Phase::Unknown | Phase::Closed)
             }
         };
@@ -153,7 +159,13 @@ pub fn reconcile(
         }
     }
     *ledger = next;
-    Ok(due)
+    Ok(Reconciled {
+        due,
+        rejected_pause: evidence
+            .statuses
+            .iter()
+            .any(|s| s.state == OrderState::RejectedPause),
+    })
 }
 
 fn check_fill(market: &Market, status: &OrderStatus, f: &Fill) -> Result<(), Risk> {
@@ -318,6 +330,7 @@ mod tests {
         assert!(
             reconcile(&mut l, &mainnet_fixture(), &e)
                 .unwrap()
+                .due
                 .is_empty()
         );
         let o = l.order(&id).unwrap();
@@ -333,6 +346,7 @@ mod tests {
         assert!(
             reconcile(&mut l, &mainnet_fixture(), &e)
                 .unwrap()
+                .due
                 .is_empty()
         );
         assert_eq!(l, before);
@@ -351,6 +365,7 @@ mod tests {
         assert!(
             reconcile(&mut l, &mainnet_fixture(), &e)
                 .unwrap()
+                .due
                 .is_empty()
         );
         assert_eq!(l.order(&id).unwrap().phase, Phase::Cancelling);
@@ -364,7 +379,7 @@ mod tests {
         unchanged(&mut l, &e);
         e.fills.as_mut().unwrap().push(trade(1, dec!(0.3)));
         e.start_ms = T + 2;
-        let due = reconcile(&mut l, &mainnet_fixture(), &e).unwrap();
+        let due = reconcile(&mut l, &mainnet_fixture(), &e).unwrap().due;
         assert_eq!(
             due,
             vec![Due {
@@ -384,6 +399,7 @@ mod tests {
         assert!(
             reconcile(&mut l, &mainnet_fixture(), &e)
                 .unwrap()
+                .due
                 .is_empty()
         );
     }
@@ -475,6 +491,7 @@ mod tests {
             assert!(
                 reconcile(&mut l, &mainnet_fixture(), &e)
                     .unwrap()
+                    .due
                     .is_empty()
             );
             assert_eq!(l.order(&id).unwrap().phase, Phase::Closed);
@@ -518,6 +535,7 @@ mod tests {
         assert!(
             reconcile(&mut l, &mainnet_fixture(), &e)
                 .unwrap()
+                .due
                 .is_empty()
         );
         assert_eq!(l.cash(), dec!(484.966));
@@ -531,20 +549,20 @@ mod tests {
 
     #[test]
     fn rejection_requires_unknown_submission_without_fills() {
-        let (mut l, id, mut e) = setup(Purpose::Grid);
-        e.statuses[0].state = OrderState::Rejected;
-        e.fills = Ok(vec![trade(1, dec!(0.5))]);
-        unchanged(&mut l, &e);
-        e.fills = Ok(vec![]);
-        let mut acknowledged = l.clone();
-        acknowledged.ack(&id, 7).unwrap();
-        unchanged(&mut acknowledged, &e);
-        assert!(
-            reconcile(&mut l, &mainnet_fixture(), &e)
-                .unwrap()
-                .is_empty()
-        );
-        assert_eq!(l.order(&id).unwrap().phase, Phase::Closed);
-        assert_eq!(l.cash(), l.limits().cash);
+        for state in [OrderState::Rejected, OrderState::RejectedPause] {
+            let (mut l, id, mut e) = setup(Purpose::Grid);
+            e.statuses[0].state = state;
+            e.fills = Ok(vec![trade(1, dec!(0.5))]);
+            unchanged(&mut l, &e);
+            e.fills = Ok(vec![]);
+            let mut acknowledged = l.clone();
+            acknowledged.ack(&id, 7).unwrap();
+            unchanged(&mut acknowledged, &e);
+            let result = reconcile(&mut l, &mainnet_fixture(), &e).unwrap();
+            assert!(result.due.is_empty());
+            assert_eq!(result.rejected_pause, state == OrderState::RejectedPause);
+            assert_eq!(l.order(&id).unwrap().phase, Phase::Closed);
+            assert_eq!(l.cash(), l.limits().cash);
+        }
     }
 }

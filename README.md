@@ -6,9 +6,13 @@ Run a HYPE/USDC spot grid on Hyperliquid and replay its decisions locally. Click
 
 **Start offline.** The demo uses synthetic prices and simulated orders. You don't need a wallet or API key. Live trading is experimental and hasn't been tested end to end with an exchange account. Keep real funds out of this build.
 
+![HYPE Grid at decision 48 with the crash guard active and four sell orders open](docs/screens/terminal.png)
+
 ## Run the demo
 
-You'll need stable Rust, a C compiler for SQLite, Node.js 22.12+ and npm. With the Windows x64 binary package, unzip it into a writable folder and run `hype-grid.exe`. GitHub's **Download ZIP** contains source code.
+**Windows x64.** Look for `hype-grid-windows-x64.zip` and `SHA256SUMS.txt` on the [Releases page](https://github.com/YHlorra/hype-grid/releases). Check the ZIP's SHA-256 against the matching line, extract it into a writable folder and run `hype-grid.exe`. GitHub's **Download ZIP** contains source code.
+
+To build from source, install **Rust 1.89+**, **Git**, a C compiler for SQLite (**MSVC C++ Build Tools on Windows**), **Node.js 22.12+** and **npm**.
 
 ```sh
 git clone https://github.com/YHlorra/hype-grid.git
@@ -20,8 +24,6 @@ cargo run --locked --features ui -- demo --port 0
 
 Open the local URL printed in the console. A new ledger starts at **#48** and advances one 30-minute candle every five seconds. The interface is in Chinese and uses UTC. Press `Ctrl+C` in the console to stop. Run the last command again to resume from `runtime/`.
 
-![HYPE Grid at decision 48 with the crash guard active and four sell orders open](docs/screens/terminal.png)
-
 At **#48**, the crash guard has pulled the bids. Of the 6.4984 HYPE held, 1 is protected and 5.49 is reserved for asks. That leaves 0.0084 HYPE available to sell.
 
 - In **挂单** (orders), click a sell order's status to [inspect its lots](docs/screens/allocation.png).
@@ -30,10 +32,41 @@ At **#48**, the crash guard has pulled the bids. Of the 6.4984 HYPE held, 1 is p
 
 ## Use your own data
 
-Save a Hyperliquid `candleSnapshot` array as `.research-cache/bars.json` (685 to 5,000 consecutive closed `@107` 30-minute candles). Replace `demo --port 0` with `replay .research-cache/bars.json --once` to replay it. Use `paper` for public mainnet prices with simulated orders.
+Save a Hyperliquid `candleSnapshot` array as `.research-cache/bars.json` (685 to 5,000 consecutive closed `@107` 30-minute candles).
 
-For the Rust engine alone, run `cargo run --locked --no-default-features --example core`. To embed the chart or read snapshots, see the [local API](docs/api.md).
+**Interactive replay** serves the local GUI on an available port.
 
-After the first build, run `python -B tools/check.py` with Python 3.11+, rustfmt and Clippy. Add `--lint` for static checks and frontend tests only.
+```sh
+cargo run --locked --features ui -- replay .research-cache/bars.json --port 0
+```
+
+**Batch replay** prints the final snapshot as JSON and exits.
+
+```sh
+cargo run --locked --features ui -- replay .research-cache/bars.json --once
+```
+
+Use `paper` for public mainnet prices with simulated orders. To embed the chart or read snapshots, see the [local API](docs/api.md).
+
+The Rust core has **five direct dependencies** and runs without the application or GUI features.
+
+```sh
+cargo run --locked --no-default-features --example core
+```
+
+## Key terms
+
+| Term | Meaning |
+| --- | --- |
+| `Alo` | Post-only limit order. A price that would cross the book is rejected. |
+| `FIFO` | First in, first out. Sales draw from the oldest eligible inventory lots. |
+| `ATR / ER` | Average true range measures volatility. Efficiency ratio measures how directly price moves. |
+| Dip reserve / 深跌专款 | USDC set aside from ordinary grid buying, with release and limited support-buy rules in [operations](docs/operations.md). |
+| `cloid` | Client order ID used to look up an order when its receipt is missing. |
+| `userAbstraction` | Hyperliquid account mode checked before live operation. Supported modes and spot-only requirements are in [operations](docs/operations.md). |
+
+## Local checks
+
+After the first build, run `python -B tools/check.py` with Python 3.11+, rustfmt and Clippy. `--lint` checks the public sources and dependencies, runs rustfmt and Clippy, builds and tests the frontend, and verifies package licenses on Windows. The full check also runs Rust tests and offline smoke tests.
 
 [Operations and risks](docs/operations.md) · [Replay evidence](docs/run-log.md) · [Development notes](docs/build-in-public.md) · [MIT](LICENSE) · [Third-party notices](THIRD_PARTY_NOTICES.txt)
