@@ -23,7 +23,10 @@ function makeChart(host: HTMLDivElement) {
     grid: { vertLines: { color: palette.gridX }, horzLines: { color: palette.gridY } },
     crosshair: { mode: CrosshairMode.Normal, vertLine: { color: palette.crosshair }, horzLine: { color: palette.crosshair } },
     rightPriceScale: { borderColor: palette.line, entireTextOnly: true, scaleMargins: plot.scaleMargins },
-    timeScale: { timeVisible: true, secondsVisible: false, fixLeftEdge: true, borderColor: palette.line, rightOffset: plot.rightOffset },
+    timeScale: {
+      timeVisible: true, secondsVisible: false, fixLeftEdge: true, borderColor: palette.line,
+      rightOffset: plot.rightOffset, minBarSpacing: plot.minBarSpacing,
+    },
     handleScroll: { vertTouchDrag: false, horzTouchDrag: true, pressedMouseMove: true, mouseWheel: true },
     handleScale: { mouseWheel: true, pinch: true, axisPressedMouseMove: true },
   })
@@ -51,12 +54,42 @@ function makeChart(host: HTMLDivElement) {
       return x != null && (x < margin || x > axis.width() - margin) ? '' : null
     } } })
   }
-  axis.subscribeVisibleLogicalRangeChange(refreshEdges)
-  axis.subscribeSizeChange(refreshEdges)
-  candles.subscribeDataChanged(refreshEdges)
+  let n = 0
+  let lastMinBarSpacing: number = plot.minBarSpacing
+  const refreshScale = () => {
+    const width = axis.width()
+    const fitSpacing = n > 0 && width > 0
+      ? width / Math.max(plot.minimumBars, n + plot.rightOffset)
+      : plot.minBarSpacing
+    const nextMin = Math.max(plot.minBarSpacing, fitSpacing)
+    if (nextMin !== lastMinBarSpacing) {
+      lastMinBarSpacing = nextMin
+      axis.applyOptions({ minBarSpacing: nextMin })
+    }
+    refreshEdges()
+  }
+  axis.subscribeSizeChange(refreshScale)
+  candles.subscribeDataChanged(() => {
+    n = candles.data().length
+    refreshScale()
+  })
+  let clamping = false
+  axis.subscribeVisibleLogicalRangeChange(range => {
+    if (clamping) return
+    const to = n - 1 + plot.rightOffset
+    // An appended bar can advance the axis before the data callback updates n.
+    if (n > 0 && range && range.to > to && axis.scrollPosition() > plot.rightOffset) {
+      clamping = true
+      try {
+        axis.setVisibleLogicalRange({ from: Math.max(0, to - (range.to - range.from)), to })
+      } finally {
+        clamping = false
+      }
+    }
+    refreshEdges()
+  })
   const reset = () => {
     chart.priceScale('right').applyOptions({ autoScale: true })
-    const n = candles.data().length
     const count = Math.max(plot.minimumBars, Math.floor(host.clientWidth / plot.barWidth))
     if (n) axis.setVisibleLogicalRange({ from: Math.max(0, n - count), to: n - 1 + plot.rightOffset })
   }

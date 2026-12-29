@@ -41,6 +41,6 @@ export const breakpoint = { wide: 1150, compact: 1000, stacked: 840, mobile: 620
 export const plot = {
   typography: { fontFamily: style.mono, fontSize: px.small }, scaleMargins: { top: 0.09, bottom: 0.22 },
   volumeMargins: { top: 0.86, bottom: 0 }, rightOffset: 5, timeInset: 20, labelGap: 17,
-  barWidth: 11, minimumBars: 20, fillSize: 1.1, eventSize: 0.6, pointRadius: 3,
+  barWidth: 11, minBarSpacing: 3, minimumBars: 20, fillSize: 1.1, eventSize: 0.6, pointRadius: 3,
   markerBars: 4, labelBars: 6, showDeltaBelow: 0.001, maxSeriesBars: 320,
 } as const

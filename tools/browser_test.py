@@ -12,6 +12,83 @@ from playwright.sync_api import sync_playwright
 ROOT = Path(__file__).resolve().parents[1]
 
 
+def candle_span(page):
+    """Measure candle columns in the main pane, excluding the price and time axes."""
+    return page.locator('.canvas').evaluate("""plot => {
+      const style = getComputedStyle(plot)
+      const colors = ['--buy', '--sell'].map(key =>
+        style.getPropertyValue(key).match(/[0-9a-f]{2}/gi).map(v => parseInt(v, 16)))
+      const canvas = [...plot.querySelectorAll('canvas')].find(c =>
+        c.clientWidth > plot.clientWidth / 2 && c.clientHeight > plot.clientHeight / 2)
+      const {width, height} = canvas
+      const pixels = canvas.getContext('2d').getImageData(0, 0, width, height).data
+      const columns = []
+      for (let x = 0; x < width; x++) {
+        let run = 0
+        for (let i = x * 4; i < pixels.length; i += width * 4) {
+          const hit = pixels[i+3] === 255 && colors.some(c => c.every((v, j) => pixels[i+j] === v))
+          run = hit ? run + 1 : 0
+          // Ignore the horizontal last-price line.
+          if (run >= 3) { columns.push(x); break }
+        }
+      }
+      const bars = columns.filter((x, i) => !i || x > columns[i-1] + 1).length
+      return {width, right: columns.at(-1) ?? -1, bars}
+    }""")
+
+
+def check_zoom(page, box, settle):
+    # Overlays can obscure wicks or add lines and markers in the candle colors.
+    layers = [page.locator('.tools .' + name) for name in ('plan', 'orders', 'cost', 'events')]
+    for layer in layers:
+        layer.click()
+    reset = page.get_by_role('button', name='复位')
+    reset.click()
+    x, y = box['x'] + box['width'] * .5, box['y'] + box['height'] * .5
+    page.mouse.move(x, y)
+    settle()
+    initial = candle_span(page)
+
+    def wheel(delta, count):
+        for _ in range(count):
+            page.mouse.wheel(0, delta)
+        settle()
+        return candle_span(page)
+
+    def pan(fraction):
+        page.mouse.move(x, y)
+        page.mouse.down()
+        page.mouse.move(x + box['width'] * fraction, y, steps=5)
+        page.mouse.up()
+        page.mouse.move(x, y)
+        settle()
+
+    # Each wheel event changes spacing by at most 10%, even for large deltas.
+    for step, total in ((5, 5), (25, 30)):
+        fitted = wheel(1200, step)
+        print('zoom out', total, fitted)
+        assert fitted['right'] >= .70 * fitted['width'], fitted
+    assert fitted['bars'] > initial['bars'], (initial, fitted)
+    zoomed = wheel(-600, 3)
+    assert 0 < zoomed['bars'] < fitted['bars'], (fitted, zoomed)
+    detail = wheel(-600, 10)
+    assert 20 <= detail['bars'] <= 60, detail
+    readout = page.locator('.readout span').first
+    before = readout.inner_text()
+    pan(.2)
+    assert readout.inner_text() != before
+    reset.click()
+    settle()
+    restored = candle_span(page)
+    assert restored == initial, (initial, restored)
+    pan(-.35)
+    clamped = candle_span(page)
+    assert clamped == restored, (restored, clamped)
+    print('zoom in, pan, reset, right edge', zoomed, detail, restored, clamped)
+    for layer in layers:
+        layer.click()
+
+
 def monitor_controls(page, base):
     """Exercise the live-only UI with simulation snapshots, never a live endpoint."""
     from urllib.parse import parse_qs, urlsplit
@@ -155,6 +232,7 @@ def exercise(page, base, output, proc):
     page.mouse.wheel(0,-250)
     settle()
     capture('crosshair')
+    check_zoom(page, box, settle)
     start=time.perf_counter()
     page.mouse.click(x,y)
     page.locator('.follow').wait_for()
