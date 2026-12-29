@@ -229,6 +229,98 @@ fn fee_must_also_clear_the_next_fifo_lot_floor() {
 }
 
 #[test]
+fn near_asks_share_only_the_fifo_prefix_including_fee_reservations() {
+    let mut l = live(
+        dec!(5),
+        vec![lot(1, dec!(0.65), dec!(60)), lot(2, D::ONE, dec!(85))],
+    );
+    let existing = open(&mut l, 1, Sell, dec!(90), dec!(0.20)).unwrap();
+    trade(&mut l, &existing, 1, dec!(0.10), D::ZERO, Token::USDC).unwrap();
+    let m = mainnet_fixture();
+    let asks = |l: &Ledger| {
+        l.grid(&m, &l.simulated_account(), book(1), &signal(1))
+            .unwrap()
+            .into_iter()
+            .filter(|d| d.side == Sell)
+            .collect::<Vec<_>>()
+    };
+    let rows = asks(&l);
+    assert_eq!(rows.len(), 3);
+    assert_eq!(rows[2].price, dec!(86));
+    assert_eq!(rows[0].qty + rows[1].qty, dec!(0.44));
+    l.terminal(&existing, 1, dec!(0.10)).unwrap();
+    let rows = asks(&l);
+    assert_eq!(
+        rows.iter().map(|r| r.qty).collect::<Vec<_>>(),
+        [dec!(0.18), dec!(0.18), dec!(0.18), D::ONE]
+    );
+    for (i, row) in rows.into_iter().enumerate() {
+        let id = open(&mut l, i as u64 + 2, Sell, row.price, row.qty).unwrap();
+        let order = l.order(&id).unwrap();
+        assert_eq!(order.lots.len(), if i == 3 { 2 } else { 1 });
+        assert_eq!(order.lots[0].source, "1");
+        for a in &order.lots {
+            let source = l.lots().iter().find(|lot| lot.source == a.source).unwrap();
+            assert!(order.price >= source.floor(l.limits()));
+        }
+    }
+    assert_eq!(
+        l.available(&l.simulated_account()).unwrap().locked_hype,
+        dec!(1.540616)
+    );
+}
+
+#[test]
+fn grid_never_skips_an_expensive_fifo_head_or_borrows_the_next_lot_for_fees() {
+    let m = mainnet_fixture();
+    for (first, second, expected) in [
+        (lot(1, dec!(0.13), dec!(60)), lot(2, D::ONE, dec!(100)), 0),
+        (lot(1, D::ONE, dec!(100)), lot(2, D::ONE, dec!(60)), 0),
+        (lot(1, D::ONE, dec!(85)), lot(2, D::ONE, dec!(60)), 1),
+    ] {
+        let l = live(dec!(5), vec![first, second]);
+        let rows = l
+            .grid(&m, &l.simulated_account(), book(1), &signal(1))
+            .unwrap();
+        let asks = rows.iter().filter(|r| r.side == Sell).collect::<Vec<_>>();
+        assert_eq!(asks.len(), expected);
+        if let Some(row) = asks.first() {
+            assert_eq!((row.price, row.qty), (dec!(86), dec!(1.99)));
+        }
+    }
+}
+
+#[test]
+fn minimum_bid_rounds_up_before_a_hype_fee_and_respects_rebate_room() {
+    let m = mainnet_fixture();
+    let s = Signal {
+        bids: [dec!(66); 4],
+        ..signal(1)
+    };
+    for (fee, qty) in [(D::ZERO, dec!(0.16)), (dec!(0.0004), dec!(0.17))] {
+        let maximum = D::ONE + qty * (D::ONE + fee);
+        let limits = Limits {
+            fee,
+            maximum,
+            ..Limits::simulation()
+        };
+        let mut l = Ledger::new_live("offline:minimum".into(), limits, vec![]).unwrap();
+        l.observe(&s, true, false).unwrap();
+        let mut a = l.simulated_account();
+        a.total_hype += dec!(0.000001);
+        assert!(l.grid(&m, &a, book(1), &s).unwrap().is_empty());
+        let rows = l.grid(&m, &l.simulated_account(), book(1), &s).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].qty, qty);
+        let id = open(&mut l, 1, Buy, dec!(66), qty).unwrap();
+        trade(&mut l, &id, 1, qty, qty * fee, Token::HYPE).unwrap();
+        let net = m.quantity(l.lots()[0].qty).unwrap();
+        assert_eq!(net, dec!(0.16));
+        assert!(net * dec!(66) >= hype_grid::ledger::MIN_ORDER);
+    }
+}
+
+#[test]
 fn partial_fills_release_only_their_own_unused_hype_reserve() {
     let mut l = live(
         dec!(5),

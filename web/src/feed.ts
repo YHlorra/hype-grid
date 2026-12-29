@@ -1,10 +1,10 @@
 import { useEffect, useRef, useState } from 'react'
-import type { Snapshot, Summary } from './model'
+import { apiUrl, type Snapshot, type Summary } from './model'
 
-type ReadPath = `/v1/${'snapshot' | 'history'}${'' | `?${string}`}`
+type ReadPath = `v1/${'snapshot' | 'history'}${'' | `?${string}`}`
 
 async function get<T>(url: ReadPath, signal: AbortSignal): Promise<T> {
-  const res = await fetch(url, {
+  const res = await fetch(apiUrl(url), {
     signal: AbortSignal.any([signal, AbortSignal.timeout(15000)]),
     cache: 'no-store', mode: 'same-origin', redirect: 'error',
   })
@@ -17,7 +17,7 @@ async function snapshot(signal: AbortSignal, seq?: number, close?: number) {
   const query = new URLSearchParams()
   if (seq != null) query.set('seq', String(seq))
   if (close != null) query.set('close', String(close))
-  const data = await get<Snapshot>(query.size ? `/v1/snapshot?${query}` : '/v1/snapshot', signal)
+  const data = await get<Snapshot>(query.size ? `v1/snapshot?${query}` : 'v1/snapshot', signal)
   const end = data.signal?.closeMs
   if (!Number.isSafeInteger(data.seq) || (seq != null && (close == null ? data.seq !== seq : data.seq > seq))
     || (close != null && end !== close) || !Number.isSafeInteger(end)
@@ -40,7 +40,7 @@ async function snapshot(signal: AbortSignal, seq?: number, close?: number) {
 }
 
 export async function historyPage(before: number, signal: AbortSignal) {
-  const rows = await get<Summary[]>(`/v1/history?before=${before}`, signal)
+  const rows = await get<Summary[]>(`v1/history?before=${before}`, signal)
   if (!Array.isArray(rows) || rows.some(row => !Number.isSafeInteger(row.seq) || row.seq >= before || !Number.isSafeInteger(row.time))) {
     throw new Error('历史序号或时间异常')
   }
@@ -60,7 +60,7 @@ export function useTerminal() {
 
   useEffect(() => {
     const request = new AbortController()
-    const events = new EventSource('/v1/events')
+    const events = new EventSource(apiUrl('v1/events'))
     let busy = false, queued = false
     let seen = -1, paper = false
     async function refresh() {

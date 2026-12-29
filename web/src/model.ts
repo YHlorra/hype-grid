@@ -1,3 +1,9 @@
+export function apiUrl(path: `v1/${string}`, page = location.href): string {
+  const base = new URL(page)
+  base.pathname = base.pathname.replace(/\/embed\/?$/, '/')
+  return new URL(path, base).href
+}
+
 export type Side = 'buy' | 'sell'
 export type Candle = {
   t: number; T: number; s: string; i: string; n: number

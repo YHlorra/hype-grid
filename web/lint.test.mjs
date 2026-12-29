@@ -5,7 +5,7 @@ import postcss from 'postcss'
 import ts from 'typescript'
 import { design } from './design.ts'
 import { breakpoint, color, px, style } from './src/tokens.ts'
-import { BAR_MS, PRICE_STEP, closeTime, decisionEvent, isOnBook } from './src/model.ts'
+import { BAR_MS, PRICE_STEP, apiUrl, closeTime, decisionEvent, isOnBook } from './src/model.ts'
 
 const compile = (text, from) => postcss([design]).process(text, { from }).css
 
@@ -30,17 +30,19 @@ function checkModule(name, text) {
       if (['fetch', 'EventSource', 'XMLHttpRequest', 'WebSocket', 'sendBeacon'].includes(callee)) {
         if (name !== 'feed.ts') fail('Read snapshots through feed.ts')
         const [url, init] = node.arguments ?? []
+        const local = url && ts.isCallExpression(url) && url.expression.getText() === 'apiUrl' && url.arguments.length === 1
+        const pathArg = local ? url.arguments[0] : undefined
         if (callee === 'fetch') {
           const fn = ts.findAncestor(node, ts.isFunctionLike)
           const path = fn?.parameters[0]
-          if (!url || !ts.isIdentifier(url) || path?.name.getText() !== url.text || path.type?.getText() !== 'ReadPath') {
+          if (!pathArg || !ts.isIdentifier(pathArg) || path?.name.getText() !== pathArg.text || path.type?.getText() !== 'ReadPath') {
             fail('Pass the typed ReadPath parameter to fetch')
           }
           if (!init || !ts.isObjectLiteralExpression(init) || init.properties.some(p => !ts.isPropertyAssignment(p)
               || !['signal', 'cache', 'mode', 'redirect'].includes(p.name.getText()))) {
             fail('Keep fetch GET-only. Do not add a method, body or custom options')
           }
-        } else if (callee !== 'EventSource' || !url || !ts.isStringLiteral(url) || url.text !== '/v1/events') {
+        } else if (callee !== 'EventSource' || !pathArg || !ts.isStringLiteral(pathArg) || pathArg.text !== 'v1/events') {
           fail('Only the local /v1/events stream is supported')
         }
       }
@@ -51,10 +53,11 @@ function checkModule(name, text) {
 }
 
 test('components use the shared theme and read-only feed', () => {
-  for (const name of readdirSync('src', { recursive: true })) {
+  for (const name of readdirSync(new URL('./src/', import.meta.url), { recursive: true })) {
     const path = `src/${name}`
-    if (name.endsWith('.css')) compile(readFileSync(path, 'utf8'), path)
-    if (/\.[cm]?[jt]sx?$/.test(name) && name !== 'tokens.ts') checkModule(name, readFileSync(path, 'utf8'))
+    const source = new URL(path, import.meta.url)
+    if (name.endsWith('.css')) compile(readFileSync(source, 'utf8'), path)
+    if (/\.[cm]?[jt]sx?$/.test(name) && name !== 'tokens.ts') checkModule(name, readFileSync(source, 'utf8'))
   }
 })
 
@@ -76,12 +79,25 @@ test('CSS and chart consume the same typed values', () => {
 
 test('even the data module can only use typed reads and the local event stream', () => {
   const feed = source => checkModule('feed.ts', source)
-  assert.doesNotThrow(() => feed("function read(path: ReadPath) { fetch(path, { mode: 'same-origin' }) }"))
+  assert.doesNotThrow(() => feed("function read(path: ReadPath) { fetch(apiUrl(path), { mode: 'same-origin' }) }"))
   assert.throws(() => feed("fetch('/v1/orders', {})"), /ReadPath/)
-  assert.throws(() => feed("function read(path: ReadPath) { fetch(path, { method: 'POST' }) }"), /GET-only/)
-  assert.throws(() => feed('function read(path: ReadPath) { fetch(path, { ...options }) }'), /GET-only/)
+  assert.throws(() => feed("function read(path: ReadPath) { fetch(apiUrl(path), { method: 'POST' }) }"), /GET-only/)
+  assert.throws(() => feed('function read(path: ReadPath) { fetch(apiUrl(path), { ...options }) }'), /GET-only/)
   assert.throws(() => feed("new EventSource('/v1/account')"), /events/)
   assert.throws(() => feed("navigator.sendBeacon('/v1/orders')"), /events/)
+})
+
+test('API reads preserve proxy prefixes and normalize embed routes', () => {
+  for (const [page, prefix] of [
+    ['/', '/'], ['/embed', '/'], ['/embed/', '/'],
+    ['/proxy/hype-grid/ui/', '/proxy/hype-grid/ui/'],
+    ['/proxy/hype-grid/ui/embed', '/proxy/hype-grid/ui/'],
+    ['/proxy/hype-grid/ui/embed/', '/proxy/hype-grid/ui/'],
+  ]) {
+    for (const path of ['v1/snapshot', 'v1/snapshot?seq=7', 'v1/history?before=8', 'v1/events']) {
+      assert.equal(apiUrl(path, `https://example.invalid${page}?key=example#view`), `https://example.invalid${prefix}${path}`)
+    }
+  }
 })
 
 test('JSX and chart violations fail with a source location', () => {

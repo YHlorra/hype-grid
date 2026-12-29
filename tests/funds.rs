@@ -660,6 +660,127 @@ fn queued_buy_cannot_spend_reinstated_reserve() {
 }
 
 #[test]
+fn reserve_support_is_one_minimum_bid_only_when_no_regular_bid_fits() {
+    let m = mainnet_fixture();
+    let b = book(BAR_MS);
+    let s = Signal {
+        bids: [dec!(81.9), dec!(81), dec!(80.9), dec!(80.8)],
+        ..signal(1)
+    };
+    let mut l = Ledger::new_live("offline:support".into(), Limits::simulation(), vec![]).unwrap();
+    l.observe(&s, true, false).unwrap();
+    let mut a = l.simulated_account();
+    // Only the last price can fit without dipping into the reserve.
+    a.free_cash = dec!(131.32);
+    let regular = l.grid(&m, &a, b, &s).unwrap();
+    assert_eq!(regular.len(), 1);
+    assert_eq!(
+        (regular[0].price, regular[0].purpose),
+        (dec!(80.8), Purpose::Grid)
+    );
+    a.free_cash = dec!(75);
+    let rows = l.grid(&m, &a, b, &s).unwrap();
+    assert_eq!(rows.len(), 1);
+    let support = &rows[0];
+    assert_eq!(
+        (support.price, support.qty, support.purpose),
+        (dec!(81), dec!(0.14), Purpose::Support)
+    );
+    assert_eq!(l.reserve(), dec!(120));
+    assert_eq!(l.available(&a).unwrap().gap, dec!(45));
+    for bad in [
+        Due {
+            purpose: Purpose::Grid,
+            ..*support
+        },
+        Due {
+            purpose: Purpose::Pair,
+            ..*support
+        },
+        Due {
+            qty: dec!(0.15),
+            ..*support
+        },
+        Due {
+            price: s.bids[0],
+            ..*support
+        },
+    ] {
+        assert_eq!(l.prepare(&m, &a, b.bounds(&l), bad), Err(Risk::Funds));
+    }
+    let id = l.prepare(&m, &a, b.bounds(&l), support.clone()).unwrap();
+    assert!(l.grid(&m, &a, b, &s).unwrap().is_empty());
+    let mut restored: Ledger = serde_json::from_slice(&serde_json::to_vec(&l).unwrap()).unwrap();
+    assert_eq!(restored.dispatch_checked(&id, &a), Err(Risk::Funds));
+    let cost = support.qty * support.price * (D::ONE + l.limits().fee);
+    a.free_cash = cost - dec!(0.000001);
+    assert_eq!(l.dispatch_checked(&id, &a), Err(Risk::Funds));
+    a.free_cash = cost;
+    l.dispatch_checked(&id, &a).unwrap();
+    l.ack(&id, 1).unwrap();
+    assert!(
+        l.grid(&m, &l.simulated_account(), b, &s)
+            .unwrap()
+            .iter()
+            .all(|d| d.purpose == Purpose::Grid)
+    );
+    a.free_cash = dec!(75);
+    assert!(l.grid(&m, &a, b, &s).unwrap().is_empty());
+    l.set_crash(true);
+    assert!(should_cancel(l.order(&id).unwrap(), 0, true, false));
+    assert_eq!(l.grid(&m, &a, b, &s), Err(Risk::Protected));
+}
+
+#[test]
+fn support_falls_back_only_with_real_cash_room_and_a_fresh_neutral_signal() {
+    let m = mainnet_fixture();
+    let s = Signal {
+        bids: [dec!(81.9), dec!(81.8), dec!(81.7), dec!(81.6)],
+        ..signal(1)
+    };
+    let b = book(BAR_MS);
+    let mut l = Ledger::new("offline:fallback".into(), Limits::simulation(), vec![]).unwrap();
+    let mut a = l.simulated_account();
+    a.free_cash = dec!(11);
+    l.observe(&s, true, false).unwrap();
+    assert!(l.grid(&m, &a, b, &s).unwrap().is_empty());
+    a.free_cash = dec!(120);
+    a.total_hype = dec!(15.87);
+    assert!(l.grid(&m, &a, b, &s).unwrap().is_empty());
+    a.total_hype = D::ONE;
+    let rows = l.grid(&m, &a, b, &s).unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!((rows[0].price, rows[0].qty), (s.bids[0], dec!(0.14)));
+    let id = l.prepare(&m, &a, b.bounds(&l), rows[0].clone()).unwrap();
+    l.set_crash(true);
+    assert_eq!(l.dispatch_checked(&id, &a), Err(Risk::Protected));
+    l.set_crash(false);
+    assert_eq!(l.dispatch_checked(&id, &a), Err(Risk::Funds));
+    l.rejected(&id).unwrap();
+    assert!(l.grid(&m, &a, b, &s).unwrap().is_empty());
+    l.observe(&signal(2), false, false).unwrap();
+    assert!(
+        l.grid(&m, &a, book(2 * BAR_MS), &signal(2))
+            .unwrap()
+            .is_empty()
+    );
+    l.observe(&signal(3), true, false).unwrap();
+    assert_eq!(
+        l.grid(&m, &a, book(3 * BAR_MS), &signal(3)).unwrap().len(),
+        1
+    );
+    let down = Signal {
+        side: -1,
+        ..signal(4)
+    };
+    l.observe(&down, true, false).unwrap();
+    assert_eq!(
+        l.grid(&m, &a, book(4 * BAR_MS), &down),
+        Err(Risk::Protected)
+    );
+}
+
+#[test]
 fn base_fee_on_sell_uses_available_inventory_above_protected_base() {
     let mut l = ledger();
     let id = prepare(&mut l, Sell, dec!(84), D::ONE).unwrap();

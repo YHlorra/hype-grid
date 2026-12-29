@@ -204,6 +204,53 @@ fn long_outage_requires_full_checkpoint_overlap_and_rebuilds_without_dispatch() 
     assert!(!d.run.ledger.released());
 }
 #[test]
+fn support_bid_survives_final_check_and_audit_but_not_restart() {
+    use hype_grid::ledger::{Limits, Purpose};
+    let (_dir, mut d, binding, mut snap) = test_driver();
+    let m = mainnet_fixture();
+    let at = d.run.last_sync;
+    let book = d.book.unwrap();
+    let signal = d.model.signal().unwrap();
+    d.run.ledger = Ledger::new_live(
+        "offline:support".into(),
+        Limits {
+            cash: dec!(120),
+            ..Limits::simulation()
+        },
+        vec![],
+    )
+    .unwrap();
+    d.run.ledger.observe(signal, true, false).unwrap();
+    snap.account = d.run.ledger.simulated_account();
+    d.run.expected_cash = snap.account.total_cash;
+    d.run.expected_hype = snap.account.total_hype;
+    let (id, action) = d.run.place(&m, &d.model, &snap, book).unwrap().unwrap();
+    assert_eq!(d.run.ledger.order(&id).unwrap().purpose, Purpose::Support);
+    let pending = d.run.reserve(id.clone(), action, at, at + 5000).unwrap();
+    assert!(d.final_check(&binding, &pending, at + 1, d.revision, Some(&snap.account)));
+    let mut held = snap.account.clone();
+    held.free_cash = dec!(10);
+    assert!(!d.final_check(&binding, &pending, at + 1, d.revision, Some(&held)));
+    d.run.outcome(&pending, Outcome::Resting(7)).unwrap();
+    snap.account = d.run.ledger.simulated_account();
+    d.run.confirm(&snap, at + 2).unwrap();
+    assert!(d.run.withdrawals.is_empty());
+    assert!(d.run.ledger.available(&snap.account).unwrap().gap > dec!(10));
+    let mut restored: Session =
+        serde_json::from_slice(&serde_json::to_vec(&d.run).unwrap()).unwrap();
+    restored.recover_preparation().unwrap();
+    assert_eq!(restored.withdrawals, std::slice::from_ref(&id));
+    assert!(restored.reset && restored.queue.is_empty());
+    restored.ledger.terminal(&id, 7, dec!(0)).unwrap();
+    snap.account = restored.ledger.simulated_account();
+    restored.queue_risk(false);
+    restored.retarget(&m, &d.model, &snap, book).unwrap();
+    assert!(restored.queue.is_empty());
+    d.tick(crash(at + 3)).unwrap();
+    assert_eq!(d.run.withdrawals, [id]);
+}
+
+#[test]
 fn manual_hold_reclaims_reserve_without_touching_asks() {
     let (_dir, mut d, _, mut s) = test_driver();
     s.account.manual_buys = dec!(0.5);

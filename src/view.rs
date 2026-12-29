@@ -157,6 +157,7 @@ pub fn orders(l: &Ledger, live: Option<(u64, &[String])>) -> Vec<Value> {
             };
             let purpose = match o.purpose {
                 Purpose::Grid => "动态网格",
+                Purpose::Support => "储备支撑",
                 Purpose::Pair => "成交配对",
                 Purpose::Remainder => "余量补挂",
             };

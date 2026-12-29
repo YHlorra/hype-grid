@@ -79,6 +79,14 @@ impl Session {
         }
     }
     pub fn recover_preparation(&mut self) -> Result<(), Risk> {
+        self.ledger.lock_reserve();
+        self.reset = true;
+        self.queue.clear();
+        for o in self.ledger.active().filter(|o| o.side == Side::Buy) {
+            if !self.withdrawals.contains(&o.id) {
+                self.withdrawals.push(o.id.clone());
+            }
+        }
         let Some(id) = self.preparing.take() else {
             return Ok(());
         };
@@ -89,8 +97,7 @@ impl Session {
         }
         self.backoff.remove(&id);
         self.cancel_deadlines.remove(&id);
-        self.queue.clear();
-        self.reset = true;
+        self.queue_risk(false);
         self.authority.reconnect();
         self.alarm = Some("interrupted_before_send".into());
         Ok(())
@@ -289,7 +296,12 @@ impl Session {
             return Err(Risk::Uncertain);
         }
         let available = self.ledger.available(a)?;
-        if available.gap > D::ZERO {
+        if available.gap > D::ZERO
+            && !self
+                .ledger
+                .active()
+                .any(|o| o.side == Side::Buy && self.ledger.buy_funded(o, &available))
+        {
             // Retire outer bids first. Never count a cancellation as released cash.
             let mut bids = self
                 .ledger

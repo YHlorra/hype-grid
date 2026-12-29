@@ -286,7 +286,7 @@ impl Driver {
                     return false;
                 };
                 if o.side == Side::Buy {
-                    a.gap.is_zero() && o.price < mid
+                    l.buy_funded(o, &a) && o.price < mid
                 } else {
                     o.price > mid
                 }

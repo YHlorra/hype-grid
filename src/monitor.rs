@@ -25,6 +25,7 @@ use std::{
     net::Ipv4Addr,
     path::{Path, PathBuf},
     sync::Arc,
+    time::{SystemTime, UNIX_EPOCH},
 };
 use tokio::sync::{oneshot, watch};
 use tokio_stream::{StreamExt, wrappers::WatchStream};
@@ -69,6 +70,7 @@ pub struct Monitor {
     tx: watch::Sender<u64>,
     _stop: oneshot::Sender<()>,
     _password: PasswordFile,
+    _discovery: DiscoveryFile,
 }
 
 struct PasswordFile(PathBuf);
@@ -87,6 +89,39 @@ impl PasswordFile {
 impl Drop for PasswordFile {
     fn drop(&mut self) {
         let _ = fs::remove_file(&self.0);
+    }
+}
+
+struct DiscoveryFile {
+    path: PathBuf,
+    contents: Vec<u8>,
+}
+
+impl DiscoveryFile {
+    fn create(root: &Path, host: &str, password: &PasswordFile) -> Result<Self> {
+        let contents = serde_json::to_vec(&json!({
+            "mode": "live",
+            "pid": std::process::id(),
+            "host": host,
+            "keyFile": password.0.file_name().and_then(|name| name.to_str())
+                .ok_or("monitor password filename unavailable")?,
+            "startedAt": u64::try_from(SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis())?,
+        }))?;
+        let temporary = PasswordFile::create(
+            root.join(format!("monitor-{}.tmp", random_hex()?)),
+            std::str::from_utf8(&contents)?,
+        )?;
+        let path = root.join("monitor.json");
+        fs::rename(&temporary.0, &path)?;
+        Ok(Self { path, contents })
+    }
+}
+
+impl Drop for DiscoveryFile {
+    fn drop(&mut self) {
+        if fs::read(&self.path).is_ok_and(|contents| contents == self.contents) {
+            let _ = fs::remove_file(&self.path);
+        }
     }
 }
 
@@ -393,9 +428,10 @@ pub async fn start(port: u16, path: &Path, scope: &str) -> Result<Monitor> {
         .parent()
         .ok_or("executable directory unavailable")?
         .join("live-state");
-    let (password, digest) = credentials(&root)?;
     let listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, port)).await?;
     let host = listener.local_addr()?.to_string();
+    let (password, digest) = credentials(&root)?;
+    let discovery = DiscoveryFile::create(&root, &host, &password)?;
     let (tx, latest) = watch::channel(0);
     let rx = Reader {
         latest,
@@ -424,6 +460,7 @@ pub async fn start(port: u16, path: &Path, scope: &str) -> Result<Monitor> {
         tx,
         _stop: stop,
         _password: password,
+        _discovery: discovery,
     })
 }
 
@@ -534,6 +571,68 @@ mod tests {
         fs::remove_dir(root).unwrap();
     }
 
+    #[test]
+    fn discovery_describes_monitor_and_is_removed_with_it() {
+        let root = scratch();
+        let password = PasswordFile::create(root.join("monitor-test.key"), "offline-test").unwrap();
+        let before = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_millis();
+        let discovery = DiscoveryFile::create(&root, "127.0.0.1:50178", &password).unwrap();
+        let after = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_millis();
+        let path = root.join("monitor.json");
+        let value: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        assert_eq!(value["mode"], "live");
+        assert_eq!(value["pid"], std::process::id());
+        assert_eq!(value["host"], "127.0.0.1:50178");
+        assert_eq!(value["keyFile"], "monitor-test.key");
+        let started = u128::from(value["startedAt"].as_u64().unwrap());
+        assert!((before..=after).contains(&started));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(
+                fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+                0o600
+            );
+        }
+        let (tx, _) = watch::channel(0);
+        let (stop, _) = oneshot::channel();
+        let monitor = Monitor {
+            tx,
+            _stop: stop,
+            _password: password,
+            _discovery: discovery,
+        };
+        assert_eq!(fs::read_dir(&root).unwrap().count(), 2);
+        drop(monitor);
+        assert!(!path.exists());
+        assert!(!root.join("monitor-test.key").exists());
+        fs::remove_dir(root).unwrap();
+    }
+
+    #[test]
+    fn discovery_preserves_replacements_and_cleans_failed_writes() {
+        let root = scratch();
+        let password = PasswordFile::create(root.join("test.key"), "offline-test").unwrap();
+        let discovery = DiscoveryFile::create(&root, "127.0.0.1:1234", &password).unwrap();
+        let path = root.join("monitor.json");
+        fs::write(&path, b"unknown replacement").unwrap();
+        drop(discovery);
+        assert_eq!(fs::read(&path).unwrap(), b"unknown replacement");
+        fs::remove_file(&path).unwrap();
+        fs::create_dir(&path).unwrap();
+        assert!(DiscoveryFile::create(&root, "127.0.0.1:1234", &password).is_err());
+        assert_eq!(fs::read_dir(&root).unwrap().count(), 2);
+        fs::remove_dir(&path).unwrap();
+        drop(password);
+        fs::remove_dir(root).unwrap();
+    }
+
     #[tokio::test]
     async fn projection_keeps_closed_bars_separate_from_account_updates() {
         let root = scratch();
@@ -550,10 +649,13 @@ mod tests {
             db: reader(),
         };
         let (stop, shutdown) = oneshot::channel();
+        let password = PasswordFile::create(root.join("test.key"), "offline-test").unwrap();
+        let discovery = DiscoveryFile::create(&root, "127.0.0.1:1234", &password).unwrap();
         let monitor = Monitor {
             tx,
             _stop: stop,
-            _password: PasswordFile::create(root.join("test.key"), "offline-test").unwrap(),
+            _password: password,
+            _discovery: discovery,
         };
         let m = mainnet_fixture();
         let bars: Vec<_> = (0..=WARMUP as u64).map(synthetic).collect();

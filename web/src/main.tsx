@@ -6,7 +6,7 @@ import { BAR_MINUTES, guard, number, price, utc, utcSeconds, type Snapshot } fro
 import './app.css'
 
 const modes = { simulation: '离线模拟', paper: '纸面交易', live: '实盘' }
-const embedded = location.pathname.replace(/\/$/, '') === '/embed'
+const embedded = location.pathname.replace(/\/$/, '').endsWith('/embed')
 
 function Position({ data }: { data: Snapshot }) {
   const { funds: f, signal: s, monitor: m } = data

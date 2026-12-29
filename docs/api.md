@@ -28,6 +28,8 @@ python examples/workbench/client.py 50178
 
 模拟器允许同源及 `http://127.0.0.1:*` 祖先页。让框内页面自己读取数据，父页不要跨端口请求 API。实盘只允许同源嵌入，不能用上述跨端口示例。监控认证与凭据管理见[运行指南](operations.md)。
 
+本机反向代理可将整个模拟器挂在同一前缀下。例如访问 `/proxy/ui/embed` 或 `/proxy/ui/embed/` 时，静态资源和只读接口分别使用 `/proxy/ui/assets/` 和 `/proxy/ui/v1/`。代理转发时移除前缀，并保留下文的本机访问限制。
+
 ## 只读 HTTP
 
 | GET 请求 | 返回内容 |

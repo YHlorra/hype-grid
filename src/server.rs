@@ -104,9 +104,18 @@ fn assets(router: Router) -> Router {
     async fn index() -> impl IntoResponse {
         axum::response::Html(include_str!("../web/dist/index.html"))
     }
+    async fn embed(uri: axum::http::Uri) -> impl IntoResponse {
+        let mut target = String::from("../embed");
+        if let Some(query) = uri.query() {
+            target.push('?');
+            target.push_str(query);
+        }
+        axum::response::Redirect::temporary(&target)
+    }
     router
         .route("/", get(index))
         .route("/embed", get(index))
+        .route("/embed/", get(embed))
         .route(
             "/assets/app.js",
             get(|| async {
@@ -252,4 +261,55 @@ pub(super) async fn serve(
         r=tokio::signal::ctrl_c()=>r?,
     }
     Ok(())
+}
+
+#[cfg(all(test, feature = "ui"))]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn embed_redirect_preserves_proxy_prefix_query_and_assets() {
+        let client = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .unwrap();
+        for prefix in ["", "/proxy/hype-grid/ui"] {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let host = listener.local_addr().unwrap().to_string();
+            let app = routes(Router::new(), host.clone(), None);
+            let app = if prefix.is_empty() {
+                app
+            } else {
+                Router::new().nest(prefix, app)
+            };
+            let task = tokio::spawn(async move { axum::serve(listener, app).await });
+            let url = reqwest::Url::parse(&format!("http://{host}{prefix}/embed/?view=live&seq=7"))
+                .unwrap();
+            let response = client.get(url.clone()).send().await.unwrap();
+            assert_eq!(response.status(), StatusCode::TEMPORARY_REDIRECT);
+            let target = response.headers()[header::LOCATION].to_str().unwrap();
+            assert_eq!(target, "../embed?view=live&seq=7");
+            let canonical = url.join(target).unwrap();
+            assert_eq!(canonical.path(), format!("{prefix}/embed"));
+            let response = client.get(canonical.clone()).send().await.unwrap();
+            assert_eq!(response.status(), StatusCode::OK);
+            assert!(
+                response.headers()[header::CONTENT_SECURITY_POLICY]
+                    .to_str()
+                    .unwrap()
+                    .contains("base-uri 'none'")
+            );
+            let html = response.text().await.unwrap();
+            for asset in ["./assets/app.js", "./assets/app.css"] {
+                assert!(html.contains(asset));
+                let response = client
+                    .get(canonical.join(asset).unwrap())
+                    .send()
+                    .await
+                    .unwrap();
+                assert_eq!(response.status(), StatusCode::OK);
+            }
+            task.abort();
+        }
+    }
 }

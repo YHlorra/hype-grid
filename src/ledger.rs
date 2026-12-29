@@ -117,6 +117,7 @@ pub struct Allocation {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Purpose {
     Grid,
+    Support,
     Pair,
     Remainder,
 }
@@ -141,6 +142,9 @@ pub struct Order {
     pub purpose: Purpose,
     pub created: i64,
     pub lots: Vec<Allocation>,
+    // A reservation exception must never survive a process restart.
+    #[serde(skip)]
+    support: bool,
     terminal: Option<D>,
 }
 impl Order {
@@ -219,6 +223,8 @@ pub struct Ledger {
     last_close: i64,
     direction: i8,
     released: bool,
+    #[serde(default)]
+    pub(crate) support_grid: Option<([D; 4], D)>,
     halted: bool,
     serial: u64,
     scope: String,
@@ -258,6 +264,7 @@ impl Ledger {
             last_close: 0,
             direction: 0,
             released: false,
+            support_grid: None,
             halted: false,
             serial: 0,
         })
@@ -333,8 +340,12 @@ impl Ledger {
     pub fn set_crash(&mut self, active: bool) {
         self.halted = active;
         if active {
-            self.released = false;
+            self.lock_reserve();
         }
+    }
+    pub(crate) fn lock_reserve(&mut self) {
+        self.released = false;
+        self.support_grid = None;
     }
     /// Returns true exactly once per decision. Stale catch-up bars may revoke
     /// an old release, but cannot grant a new one.
@@ -364,6 +375,15 @@ impl Ledger {
         if s.side < 0 || self.halted || s.rebuild {
             self.released = fresh && s.dip_release && !self.halted;
         }
+        self.support_grid =
+            if fresh && s.established && s.side == 0 && !self.halted && self.reserve() > ZERO {
+                D::try_from(s.step)
+                    .ok()
+                    .filter(|v| *v > ZERO && *v < ONE)
+                    .map(|step| (s.bids, step))
+            } else {
+                None
+            };
         if s.rebuild {
             self.due.clear();
         }
@@ -467,19 +487,21 @@ impl Ledger {
             gap: (-cash).max(ZERO),
         })
     }
-    fn allocation(&self, price: D, mut qty: D) -> Result<Vec<Allocation>, Risk> {
-        let mut out = vec![];
-        for lot in &self.lots {
+    pub(crate) fn free_lots(&self) -> impl Iterator<Item = (&Lot, D)> {
+        self.lots.iter().filter_map(|lot| {
             let used: D = self
                 .active()
                 .flat_map(|o| &o.lots)
                 .filter(|r| r.source == lot.source)
                 .map(|r| r.qty)
                 .sum();
-            let part = qty.min(lot.qty - used);
-            if part <= ZERO {
-                continue;
-            }
+            (lot.qty > used).then_some((lot, lot.qty - used))
+        })
+    }
+    fn allocation(&self, price: D, mut qty: D) -> Result<Vec<Allocation>, Risk> {
+        let mut out = vec![];
+        for (lot, free) in self.free_lots() {
+            let part = qty.min(free);
             if price < lot.floor(&self.limits) {
                 return Err(Risk::Cost);
             }
@@ -541,10 +563,17 @@ impl Ledger {
             .map_err(|_| Risk::Quote)?;
         let funds = self.available(account)?;
         let exposure = qty * self.hype_factor();
+        let support = due.purpose == Purpose::Support;
+        // Do not trust an order label or a previously queued price.
+        if support
+            && (side != Side::Buy || self.support_bid(market, &funds, mid)? != Some((price, qty)))
+        {
+            return Err(Risk::Funds);
+        }
         let lots = match side {
             Side::Buy
                 if exposure <= funds.room
-                    && qty * price * (ONE + self.limits.fee) <= funds.cash =>
+                    && (support || qty * price * (ONE + self.limits.fee) <= funds.cash) =>
             {
                 vec![]
             }
@@ -567,11 +596,24 @@ impl Ledger {
                 purpose: due.purpose,
                 created: due.time,
                 lots,
+                support,
                 terminal: None,
             },
         );
         self.serial = serial;
         Ok(id)
+    }
+    /// The account already includes this order's full worst-case debit.
+    pub fn buy_funded(&self, order: &Order, funds: &Available) -> bool {
+        if order.purpose != Purpose::Support {
+            return funds.gap == ZERO;
+        }
+        order.support
+            && self.support_grid.is_some()
+            && funds.gap <= self.reserve()
+            && !self
+                .active()
+                .any(|o| o.side == Side::Buy && o.id != order.id)
     }
     /// Persist this transition BEFORE dispatch. A restart cannot tell which
     /// side of the network write it observed, so it queries instead of retrying.
@@ -590,7 +632,7 @@ impl Ledger {
             return Err(Risk::Stale);
         }
         let funds = self.available(account)?;
-        if o.side == Side::Buy && funds.gap > ZERO {
+        if o.side == Side::Buy && !self.buy_funded(o, &funds) {
             return Err(Risk::Funds);
         }
         self.orders.get_mut(id).ok_or(Risk::Ownership)?.phase = Phase::Unknown;
