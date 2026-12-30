@@ -27,7 +27,7 @@ use std::{
     future::Future,
     io::{self, BufRead, IsTerminal},
     path::{Path, PathBuf},
-    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant},
 };
 use tokio::{
     sync::{mpsc, oneshot},
@@ -35,9 +35,7 @@ use tokio::{
 };
 
 fn wall() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_millis() as i64)
+    hype_grid::unix_ms().unwrap_or(0)
 }
 
 async fn wait_for_detach(detach: &mut Option<oneshot::Receiver<()>>) {

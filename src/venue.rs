@@ -14,7 +14,7 @@ use std::{
         Arc, Mutex,
         atomic::{AtomicU32, Ordering},
     },
-    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant},
 };
 
 mod account;
@@ -51,14 +51,6 @@ pub enum VenueError {
 type Result<T> = std::result::Result<T, VenueError>;
 use VenueError::{Data, Gap};
 
-fn hex_id(s: &str, digits: usize) -> bool {
-    s.strip_prefix("0x").is_some_and(|v| {
-        v.len() == digits
-            && v.bytes().all(|c| c.is_ascii_hexdigit())
-            && v.bytes().any(|c| c != b'0')
-    })
-}
-
 fn decimal(value: &Value) -> Result<D> {
     let s = value.as_str().ok_or(Data)?;
     let unsigned = s.strip_prefix('-').unwrap_or(s);
@@ -78,7 +70,7 @@ fn decimal(value: &Value) -> Result<D> {
     }
     Ok(n)
 }
-fn positive(v: &Value) -> Result<D> {
+pub(crate) fn positive(v: &Value) -> Result<D> {
     let n = decimal(v)?;
     (n > D::ZERO).then_some(n).ok_or(Data)
 }
@@ -97,11 +89,7 @@ fn side(v: &Value) -> Result<Side> {
 }
 
 fn wall_ms() -> Result<i64> {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .ok()
-        .and_then(|v| i64::try_from(v.as_millis()).ok())
-        .ok_or(VenueError::Clock)
+    crate::unix_ms().ok_or(VenueError::Clock)
 }
 
 /// Short-lived exchange time bounds, advanced by the monotonic clock.
@@ -284,10 +272,7 @@ impl Venue {
         reserve(SIGNER_WEIGHT, 1060).map(|_| ())
     }
     fn host(&self) -> &'static str {
-        match self.network {
-            Network::Mainnet => "https://api.hyperliquid.xyz",
-            Network::Testnet => "https://api.hyperliquid-testnet.xyz",
-        }
+        self.network.api_origin()
     }
     async fn post(&self, path: &str, body: Vec<u8>) -> Result<Vec<u8>> {
         let mut resp = self

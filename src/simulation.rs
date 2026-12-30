@@ -231,6 +231,7 @@ impl Paper {
         let m = mainnet_fixture();
         let mut targets: Vec<Due> = vec![];
         let rebuild = self.reset && !self.ledger.halted() && s.side == 0;
+        let mut cancel = vec![];
         if rebuild {
             // Compute the full replacement against an isolated view with old
             // reservations released. The real ledger retains them until ack.
@@ -240,25 +241,22 @@ impl Paper {
                 freed.terminal(&o.id, o.oid.ok_or(Risk::Ownership)?, o.filled)?;
             }
             targets = freed.grid(&m, &freed.simulated_account(), book, s)?;
-        }
-        let mut cancel = vec![];
-        for o in self.ledger.active() {
-            if !should_cancel(o, s.side, self.ledger.halted(), self.reset) {
-                continue;
+            let candidates = self
+                .ledger
+                .active()
+                .filter(|o| should_cancel(o, s.side, self.ledger.halted(), self.reset));
+            let (remaining, retired) = crate::planner::diff_orders(candidates, targets);
+            targets = remaining;
+            for o in retired {
+                cancel.push((o.id.clone(), o.oid.ok_or(Risk::Ownership)?, o.filled));
             }
-            if rebuild
-                && o.filled == D::ZERO
-                && let Some(i) = targets.iter().position(|t| {
-                    t.side == o.side
-                        && t.price == o.price
-                        && t.qty == o.remaining()
-                        && t.purpose == o.purpose
-                })
-            {
-                targets.remove(i);
-                continue;
+        } else {
+            for o in self.ledger.active() {
+                if !should_cancel(o, s.side, self.ledger.halted(), self.reset) {
+                    continue;
+                }
+                cancel.push((o.id.clone(), o.oid.ok_or(Risk::Ownership)?, o.filled));
             }
-            cancel.push((o.id.clone(), o.oid.ok_or(Risk::Ownership)?, o.filled));
         }
         for (id, oid, filled) in cancel {
             self.ledger.cancel(&id, oid)?;

@@ -10,7 +10,7 @@ use std::{
     path::{Path, PathBuf},
     process::Stdio,
     sync::{Arc, Mutex},
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::Duration,
 };
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
@@ -74,22 +74,6 @@ struct Envelope<'a> {
     expires_after: i64,
 }
 
-fn hex_id(s: &str, digits: usize) -> bool {
-    s.strip_prefix("0x").is_some_and(|hex| {
-        hex.len() == digits
-            && hex.bytes().all(|c| c.is_ascii_hexdigit())
-            && hex.bytes().any(|c| c != b'0')
-    })
-}
-
-fn wall_ms() -> Result<i64, SignError> {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .ok()
-        .and_then(|d| i64::try_from(d.as_millis()).ok())
-        .ok_or(SignError)
-}
-
 fn signing_budget(p: &Pending, now: i64) -> Result<Duration, SignError> {
     const SUBMIT_MS: i64 = 2_000;
     let nonce = i64::try_from(p.nonce).map_err(|_| SignError)?;
@@ -117,7 +101,7 @@ fn signature(bytes: &[u8]) -> Result<Signature, SignError> {
     if !matches!(sig.v, 27 | 28)
         || [&sig.r, &sig.s]
             .iter()
-            .any(|s| !hex_id(s, 64) || s.bytes().any(|b| b.is_ascii_uppercase()))
+            .any(|s| !crate::hex_id(s, 64) || s.bytes().any(|b| b.is_ascii_uppercase()))
     {
         return Err(SignError);
     }
@@ -148,8 +132,8 @@ impl Signer {
                 return Err(SignError);
             }
         }
-        if !hex_id(account, 40)
-            || !hex_id(agent, 40)
+        if !crate::hex_id(account, 40)
+            || !crate::hex_id(agent, 40)
             || agent.eq_ignore_ascii_case(account)
             || !python.is_absolute()
             || !bridge.is_absolute()
@@ -182,7 +166,7 @@ impl Signer {
             || nonce > now.saturating_add(1_000)
             || p.deadline <= now.max(nonce)
             || p.deadline > now.min(nonce).saturating_add(30_000)
-            || !hex_id(&p.id, 32)
+            || !crate::hex_id(&p.id, 32)
         {
             return Err(SignError);
         }
@@ -307,13 +291,13 @@ impl Signer {
     /// Only after durable intent/nonce reservation and an independent authority check.
     /// Submit the result as-is to the client for the same account and network.
     pub async fn sign(&self, binding: &Binding, pending: &Pending) -> Result<Vec<u8>, SignError> {
-        let start = wall_ms()?;
+        let start = crate::unix_ms().ok_or(SignError)?;
         let input = self.request(binding, pending, start)?;
         let budget = signing_budget(pending, start)?;
         let signature = timeout(budget, self.invoke(&input))
             .await
             .map_err(|_| SignError)??;
-        let now = wall_ms()?;
+        let now = crate::unix_ms().ok_or(SignError)?;
         signing_budget(pending, now)?;
         if now < start {
             return Err(SignError);

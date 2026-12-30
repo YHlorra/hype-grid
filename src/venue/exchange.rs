@@ -1,4 +1,5 @@
 use super::*;
+use crate::hex_id;
 
 /// An acknowledgement never substitutes for individual fills or a terminal status.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -269,6 +270,8 @@ mod tests {
             .unwrap();
         assert_eq!(client.submit(vec![]).await, Outcome::NotSent);
         assert_eq!(client.submit(vec![0; 16385]).await, Outcome::NotSent);
+        let oversized = format!("{{\"padding\":\"{}\"}}", "a".repeat(16_385)).into_bytes();
+        assert_eq!(client.submit(oversized).await, Outcome::NotSent);
     }
     #[test]
     fn only_single_canonical_spot_actions() {

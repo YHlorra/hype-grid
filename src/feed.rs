@@ -3,11 +3,10 @@ use crate::{
     BAR_INTERVAL, BAR_MS, CHECKPOINT_BARS, MAX_CHECKPOINT_AGE_MS,
     candle::Candle,
     market::{Market, Network},
-    venue::{BOOK_TTL, Book, Venue, VenueError, book_time_valid},
+    venue::{BOOK_TTL, Book, Venue, VenueError, book_time_valid, positive},
 };
 use VenueError::{Clock, Data, Gap, Transport};
 use futures_util::{SinkExt, StreamExt};
-use rust_decimal::{Decimal, dec};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::time::Duration;
@@ -73,19 +72,6 @@ async fn offline(tx: &Sender<Tick>) -> bool {
 
 fn publish(tx: &Sender<Tick>, tick: Tick) -> Result<()> {
     tx.try_send(tick).map_err(|_| Gap)
-}
-
-fn positive(v: &Value) -> Result<Decimal> {
-    let s = v.as_str().ok_or(Data)?;
-    if !s.bytes().all(|c| c.is_ascii_digit() || c == b'.') || s.starts_with('.') || s.ends_with('.')
-    {
-        return Err(Data);
-    }
-    let x = Decimal::from_str_exact(s).map_err(|_| Data)?;
-    if x <= Decimal::ZERO || x > dec!(1000000000000) || x.normalize().scale() > 12 {
-        return Err(Data);
-    }
-    Ok(x)
 }
 
 fn book(data: &Value, coin: &str, high: i64) -> Result<Book> {
@@ -250,10 +236,7 @@ async fn session(network: Network, tx: &Sender<Tick>, stage: &mut &'static str) 
     let venue = Venue::new(network)?;
     let (market, mut clock) = tokio::try_join!(venue.market(), venue.clock())?;
     let coin = &market.coin;
-    let url = match network {
-        Network::Mainnet => "wss://api.hyperliquid.xyz/ws",
-        Network::Testnet => "wss://api.hyperliquid-testnet.xyz/ws",
-    };
+    let url = network.ws_url();
     let config = WebSocketConfig::default()
         .max_frame_size(Some(65536))
         .max_message_size(Some(65536));
@@ -440,6 +423,7 @@ async fn session(network: Network, tx: &Sender<Tick>, stage: &mut &'static str) 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rust_decimal::dec;
 
     fn candle(start: i64) -> Value {
         json!({"t":start, "T":start+BAR_MS-1, "s":"@107", "i":"30m",

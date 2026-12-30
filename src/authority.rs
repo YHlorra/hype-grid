@@ -58,10 +58,7 @@ impl Binding {
         config: &[u8],
         terms: Terms,
     ) -> Result<Self, AuthorityError> {
-        let address = account.strip_prefix("0x").unwrap_or_default();
-        if address.len() != 40
-            || !address.bytes().all(|b| b.is_ascii_hexdigit())
-            || address.bytes().all(|b| b == b'0')
+        if !crate::hex_id(account, 40)
             || strategy_version.trim().is_empty()
             || config.is_empty()
             || terms.cleanup_ms <= 0

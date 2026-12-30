@@ -110,13 +110,7 @@ pub fn funds(l: &Ledger, mark: D, available: Option<Available>) -> Value {
 // HYPE/USDC on both supported networks uses szDecimals=2. The strategy grid
 // caps fractional digits at three, and integers are always legal.
 fn sell_floor(raw: D) -> Option<D> {
-    use rust_decimal::RoundingStrategy::ToPositiveInfinity;
-    if raw >= D::from(10_000) {
-        return Some(raw.ceil());
-    }
-    let tick = raw.round_dp_with_strategy(3, ToPositiveInfinity);
-    tick.round_sf_with_strategy(5, ToPositiveInfinity)
-        .map(|v| v.normalize())
+    hype_grid::market::round_price(Side::Sell, raw, 2).ok()
 }
 
 fn allocation(ledger: &Ledger, order: &Order) -> Option<Value> {
@@ -396,6 +390,10 @@ mod tests {
         assert_eq!(latest["timeline"][0]["seq"], 2);
         assert_eq!(latest["candles"][0]["t"], frames[1].bar.start);
         assert_eq!(latest, snapshot(&frames[1..], &[]).unwrap());
+        let (mut expected, mut paper) = (latest.clone(), frames.clone());
+        expected["mode"] = json!("paper");
+        paper.last_mut().unwrap().mode = "paper".into();
+        assert_eq!(snapshot(&paper, &warmup).unwrap(), expected);
     }
 
     #[test]

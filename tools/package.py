@@ -17,7 +17,7 @@ FILES = ['.gitignore', '.github/workflows/check.yml', '.github/workflows/release
          'LICENSE', 'THIRD_PARTY_NOTICES.txt', 'README.md', 'README.zh-CN.md', 'docs/api.md',
          'docs/operations.md', 'docs/run-log.md', 'docs/build-in-public.md', 'docs/screens/walkthrough.mp4',
          'web/index.html', 'web/package.json', 'web/package-lock.json', 'web/vite.config.ts',
-         'web/tsconfig.json', 'web/design.ts', 'web/lint.test.mjs', 'web/src/tokens.ts', 'signer/.gitignore',
+         'web/tsconfig.json', 'web/design.ts', 'web/lint.test.mjs', 'signer/.gitignore',
          'signer/requirements.txt', 'signer/bridge.py', 'signer/test_bridge.py', 'examples/config.example.json',
          'examples/reference.json', 'examples/reference/mod.rs']
 PATTERNS = ['src/**/*.rs', 'tests/*.rs', 'examples/*.rs', 'examples/workbench/*.py', 'web/src/**/*.tsx',

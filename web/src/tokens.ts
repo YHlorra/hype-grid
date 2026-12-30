@@ -19,7 +19,7 @@ export const px = {
   tier: 22, badge: 21, badgeSm: 18, shortId: 100,
   minHeight: 700, stackedLedger: 280, row: 33, mobileRow: 38, reason: 205, orderId: 185,
   gap2: 2, gap3: 3, gap4: 4, gap5: 5, gap6: 6, gap7: 7, gap8: 8, gap9: 9, gap10: 10,
-  gap12: 12, gap14: 14, gap16: 16, gap18: 18, gap20: 20, gap22: 22, gap24: 24, gap30: 30,
+  gap12: 12, gap14: 14, gap18: 18, gap20: 20, gap24: 24, gap30: 30,
 } as const
 
 export const style = {
@@ -28,7 +28,7 @@ export const style = {
   heading: "'Segoe UI', 'Microsoft YaHei', sans-serif",
   mono: "Consolas, 'SFMono-Regular', 'Liberation Mono', monospace",
   regular: 400, medium: 500, bold: 600, tight: 1.15, short: 1.2, numeric: 1.35,
-  normal: 1.5, paragraph: 1.65, detail: 1.7, disabled: 0.65, muted: 0.3,
+  normal: 1.5, detail: 1.7, disabled: 0.65, muted: 0.3,
   pad: 'clamp(14px, 1.35vw, 22px)', quoteGap: 'clamp(12px, 1.6vw, 32px)',
   sidebar: 'clamp(278px, 21.5vw, 326px)',
   ledger: 'clamp(202px, 28vh, 346px)', chart: 'clamp(390px, 58dvh, 560px)',

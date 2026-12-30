@@ -119,11 +119,7 @@ impl Run {
                 )
                 .into());
             }
-            let now = i64::try_from(
-                std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)?
-                    .as_millis(),
-            )?;
+            let now = hype_grid::unix_ms().ok_or("system clock unavailable")?;
             for (i, b) in rows.iter().enumerate() {
                 b.validate("@107", now)?;
                 if i > 0 && rows[i - 1].close_ms() != b.start {

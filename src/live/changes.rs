@@ -45,10 +45,7 @@ fn changed(frame: &Value, user: &str, coin: &str) -> bool {
 }
 
 async fn session(network: Network, user: &str, coin: &str, tx: &mpsc::Sender<()>) -> Result<()> {
-    let url = match network {
-        Network::Mainnet => "wss://api.hyperliquid.xyz/ws",
-        Network::Testnet => "wss://api.hyperliquid-testnet.xyz/ws",
-    };
+    let url = network.ws_url();
     let config = WebSocketConfig::default()
         .max_frame_size(Some(2 * 1024 * 1024))
         .max_message_size(Some(2 * 1024 * 1024));

@@ -53,6 +53,24 @@ impl Network {
         10_000 + self.identity().1
     }
 
+    pub fn base_token(self) -> u64 {
+        u64::from(self.identity().0)
+    }
+
+    pub fn api_origin(self) -> &'static str {
+        match self {
+            Self::Mainnet => "https://api.hyperliquid.xyz",
+            Self::Testnet => "https://api.hyperliquid-testnet.xyz",
+        }
+    }
+
+    pub fn ws_url(self) -> &'static str {
+        match self {
+            Self::Mainnet => "wss://api.hyperliquid.xyz/ws",
+            Self::Testnet => "wss://api.hyperliquid-testnet.xyz/ws",
+        }
+    }
+
     // Pin each network's spotMeta identity so an unexpected listing cannot redirect orders.
     fn identity(self) -> (u32, u32, &'static str) {
         match self {
@@ -142,27 +160,7 @@ impl Market {
 
     pub fn price(&self, side: Side, raw: Decimal) -> Result<Decimal, MarketError> {
         self.validate()?;
-        if raw <= Decimal::ZERO {
-            return Err(MarketError::Price);
-        }
-        // At most three fractional places on the strategy grid. Integers are always legal.
-        let places = if raw >= dec!(10000) {
-            0
-        } else if raw >= dec!(1000) {
-            1
-        } else if raw >= dec!(100) {
-            2
-        } else {
-            3
-        };
-        let direction = match side {
-            Side::Buy => RoundingStrategy::ToNegativeInfinity,
-            Side::Sell => RoundingStrategy::ToPositiveInfinity,
-        };
-        let price = raw.round_dp_with_strategy(places.min(8 - self.sz_decimals), direction);
-        (price > Decimal::ZERO)
-            .then(|| price.normalize())
-            .ok_or(MarketError::Price)
+        round_price(side, raw, self.sz_decimals)
     }
 
     pub fn quantity(&self, raw: Decimal) -> Result<Decimal, MarketError> {
@@ -262,14 +260,34 @@ pub fn mainnet_fixture() -> Market {
 }
 
 fn validate_cloid(cloid: &str) -> Result<(), MarketError> {
-    if cloid.len() != 34
-        || !cloid.starts_with("0x")
-        || cloid[2..].bytes().all(|b| b == b'0')
-        || !cloid[2..].bytes().all(|b| b.is_ascii_hexdigit())
-    {
+    if !crate::hex_id(cloid, 32) {
         return Err(MarketError::Cloid);
     }
     Ok(())
+}
+
+pub fn round_price(side: Side, raw: Decimal, sz_decimals: u32) -> Result<Decimal, MarketError> {
+    if sz_decimals > 8 || raw <= Decimal::ZERO {
+        return Err(MarketError::Price);
+    }
+    // At most three fractional places on the strategy grid. Integers are always legal.
+    let places = if raw >= dec!(10000) {
+        0
+    } else if raw >= dec!(1000) {
+        1
+    } else if raw >= dec!(100) {
+        2
+    } else {
+        3
+    };
+    let direction = match side {
+        Side::Buy => RoundingStrategy::ToNegativeInfinity,
+        Side::Sell => RoundingStrategy::ToPositiveInfinity,
+    };
+    let price = raw.round_dp_with_strategy(places.min(8 - sz_decimals), direction);
+    (price > Decimal::ZERO)
+        .then(|| price.normalize())
+        .ok_or(MarketError::Price)
 }
 
 #[derive(Clone, Copy, Debug)]

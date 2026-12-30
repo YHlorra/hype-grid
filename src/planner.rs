@@ -39,6 +39,25 @@ pub fn should_cancel(o: &Order, direction: i8, crash: bool, reset: bool) -> bool
             || (reset && direction == 0 && !crash))
 }
 
+pub fn diff_orders<'a>(
+    active: impl IntoIterator<Item = &'a Order>,
+    mut targets: Vec<Due>,
+) -> (Vec<Due>, Vec<&'a Order>) {
+    let mut cancel = Vec::new();
+    for o in active {
+        if o.filled == D::ZERO
+            && let Some(i) = targets.iter().position(|t| {
+                t.side == o.side && t.price == o.price && t.qty == o.qty && t.purpose == o.purpose
+            })
+        {
+            targets.remove(i);
+        } else {
+            cancel.push(o);
+        }
+    }
+    (targets, cancel)
+}
+
 fn floor(v: D, scale: u32) -> D {
     v.trunc_with_scale(scale)
 }

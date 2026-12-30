@@ -1283,19 +1283,4 @@ mod tests {
         drop(store);
         fs::remove_dir_all(root).unwrap();
     }
-
-    #[test]
-    fn paper_and_simulation_share_snapshot_semantics() {
-        let mut engine = Simulation::demo(Assumption::Normal);
-        for i in 0..WARMUP {
-            engine.advance(synthetic(i as u64)).unwrap();
-        }
-        let change = engine.advance(synthetic(WARMUP as u64)).unwrap().unwrap();
-        let mut frame = Frame::project(&engine, &change, 1, "fixture").unwrap();
-        let mut expected = view::snapshot(std::slice::from_ref(&frame), &[]).unwrap();
-        assert_eq!(expected["mode"], "simulation");
-        expected["mode"] = json!("paper");
-        frame.mode = "paper".into();
-        assert_eq!(view::snapshot(&[frame], &[]).unwrap(), expected);
-    }
 }

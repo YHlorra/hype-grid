@@ -465,20 +465,10 @@ impl Session {
             freed.terminal(&o.id, oid, o.filled)?;
         }
         account.reported.clear();
-        let mut targets = freed.grid(m, &account, book, s)?;
-        for o in self.ledger.active() {
-            if o.filled == D::ZERO
-                && let Some(i) = targets.iter().position(|t| {
-                    t.price == o.price
-                        && t.side == o.side
-                        && t.qty == o.qty
-                        && t.purpose == o.purpose
-                })
-            {
-                targets.remove(i);
-            } else {
-                self.withdrawals.push(o.id.clone());
-            }
+        let targets = freed.grid(m, &account, book, s)?;
+        let (targets, cancel) = crate::planner::diff_orders(self.ledger.active(), targets);
+        for o in cancel {
+            self.withdrawals.push(o.id.clone());
         }
         if self.withdrawals.is_empty() {
             self.queue = targets.into();

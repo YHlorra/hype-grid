@@ -1,6 +1,7 @@
 //! Read-only repair of missing order lookups. No transport error or malformed
 //! response is ever treated as a negative observation.
 use super::*;
+use crate::hex_id;
 use crate::ledger::{Ledger, Order};
 
 impl AccountClient<'_> {

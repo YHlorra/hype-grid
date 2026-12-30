@@ -28,7 +28,6 @@ type Api<T> = std::result::Result<T, StatusCode>;
 mod candles_api {
     use super::*;
     use rust_decimal::Decimal;
-    use std::time::{SystemTime, UNIX_EPOCH};
 
     const LIMIT: usize = view::SNAPSHOT_WINDOW;
     const INTERVALS: [(&str, i64); 4] = [
@@ -55,17 +54,14 @@ mod candles_api {
 
     impl Online {
         fn new((network, coin): (Network, String)) -> Result<Self> {
-            let endpoint = match network {
-                Network::Mainnet => "https://api.hyperliquid.xyz/info",
-                Network::Testnet => "https://api.hyperliquid-testnet.xyz/info",
-            };
+            let endpoint = format!("{}/info", network.api_origin());
             Ok(Self {
                 client: reqwest::Client::builder()
                     .no_proxy()
                     .redirect(reqwest::redirect::Policy::none())
                     .timeout(Duration::from_secs(6))
                     .build()?,
-                endpoint: endpoint.into(),
+                endpoint,
                 coin,
                 cache: Default::default(),
             })
@@ -123,11 +119,7 @@ mod candles_api {
         if let Some((_, rows)) = cache.as_ref().filter(|(at, _)| at.elapsed() < ttl) {
             return Ok(Json(rows.clone()));
         }
-        let now = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .ok()
-            .and_then(|d| i64::try_from(d.as_millis()).ok())
-            .ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
+        let now = hype_grid::unix_ms().ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
         let until = now / width * width;
         let request = json!({"type":"candleSnapshot","req":{
             "coin":market.coin,"interval":interval,

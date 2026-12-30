@@ -1,4 +1,5 @@
 use super::*;
+use crate::hex_id;
 use crate::ledger::{Account, Ledger, Phase};
 use std::collections::HashSet;
 
@@ -264,10 +265,7 @@ pub(super) fn parse_account(
     orders: &Value,
 ) -> Result<(Account, Vec<OpenOrder>)> {
     let rows = balances["balances"].as_array().ok_or(Data)?;
-    let base = match m.network {
-        Network::Mainnet => 150,
-        Network::Testnet => 1105,
-    };
+    let base = m.network.base_token();
     let (total_hype, free_hype) = balance(rows, "HYPE", base)?;
     let (total_cash, free_cash) = balance(rows, "USDC", 0)?;
     let mut a = Account {
