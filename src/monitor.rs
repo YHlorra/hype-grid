@@ -201,6 +201,7 @@ impl Archive {
             _ => "核账通过",
         };
         let alarm = run.alarm.as_deref().map(|code| match code {
+            "CancelOnly(StaleMarket)" => "等待新鲜盘口，暂缓新增",
             "feed_offline" => "行情断线",
             "missing_history" | "history_conflict_or_gap" => "历史行情缺失或冲突",
             "book_time" => "盘口时间异常",

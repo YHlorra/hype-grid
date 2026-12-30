@@ -287,6 +287,7 @@ pub struct Nonce {
 }
 
 impl Nonce {
+    #[cfg(feature = "app")]
     pub(crate) fn last_reservation(&self) -> i64 {
         self.last_ms
     }

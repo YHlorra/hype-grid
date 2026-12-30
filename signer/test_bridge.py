@@ -151,7 +151,7 @@ class ParserTests(unittest.TestCase):
 
         class OfflineConnection:
             def __init__(self, host, *, timeout, context):
-                test.assertEqual((host, timeout), ("api.hyperliquid.xyz", 2))
+                test.assertEqual((host, timeout), ("api.hyperliquid.xyz", 3.5))
                 test.assertTrue(context.check_hostname)
                 test.assertEqual(context.verify_mode, ssl.CERT_REQUIRED)
 

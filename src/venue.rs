@@ -210,6 +210,14 @@ fn closed_page(v: &Value, market: &Market, start: i64, until: i64) -> Result<Vec
     Ok(bars)
 }
 
+const SIGNER_WEIGHT: u32 = 60 + 60 + 20;
+const ACCOUNT_WEIGHT: u32 = 20 + 20 + 20 + 2 + 2;
+const CANDLE_WEIGHT: u32 = 29;
+// Three clock samples, one candle request and a fallback book read.
+const FEED_MARGIN: u32 = 3 * 2 + CANDLE_WEIGHT + 2;
+const PLACEMENT_WEIGHT: u32 = SIGNER_WEIGHT + ACCOUNT_WEIGHT + 1 + FEED_MARGIN;
+const AUDIT_WEIGHT: u32 = 8 * 2 + 120 + ACCOUNT_WEIGHT + 20;
+
 static REQUESTS: Mutex<VecDeque<(Instant, Arc<AtomicU32>)>> = Mutex::new(VecDeque::new());
 
 /// Reserve headroom for order checks and cancellations across all clients in the process.
@@ -251,22 +259,29 @@ impl Venue {
             .map_err(|_| VenueError::Transport)?;
         Ok(Self { network, http })
     }
-    /// Advisory only. Every request still reserves its own weight. Leave
-    /// room for eight statuses, a full fill page, account proof and capacity,
-    /// signer checks, a fresh unified snapshot and one submission.
-    pub fn audit_headroom() -> bool {
-        const ESTIMATE: u32 = 8 * 2 + 120 + 102 + 140 + 82 + 1;
+    // Estimate the next full path without consuming its budget. Atomic
+    // reservations still apply to every actual request, including feed races.
+    fn headroom(weight: u32) -> bool {
+        let now = Instant::now();
         REQUESTS.lock().is_ok_and(|q| {
-            q.iter()
-                .filter(|(t, _)| t.elapsed() < Duration::from_secs(60))
+            let used = q
+                .iter()
+                .filter(|(at, _)| now.saturating_duration_since(*at) < Duration::from_secs(60))
                 .map(|(_, ticket)| ticket.load(Ordering::Relaxed))
-                .sum::<u32>()
-                <= 1000 - ESTIMATE
+                .sum::<u32>();
+            used + weight <= 1000
         })
+    }
+    pub fn audit_headroom() -> bool {
+        Self::headroom(AUDIT_WEIGHT + PLACEMENT_WEIGHT)
+    }
+    /// Budget a full placement before allocating a client ID or a nonce.
+    pub fn placement_headroom() -> bool {
+        Self::headroom(PLACEMENT_WEIGHT)
     }
     /// The isolated signer queries userRole twice (60 each) and extraAgents once (20).
     pub fn reserve_signer(&self) -> Result<()> {
-        reserve(140, 1060).map(|_| ())
+        reserve(SIGNER_WEIGHT, 1060).map(|_| ())
     }
     fn host(&self) -> &'static str {
         match self.network {
@@ -304,10 +319,10 @@ impl Venue {
     }
     async fn info(&self, req: Value) -> Result<Value> {
         let (weight, ceiling) = match req["type"].as_str() {
-            Some("orderStatus" | "spotClearinghouseState") => (2, 1180),
+            Some("orderStatus" | "spotClearinghouseState" | "clearinghouseState") => (2, 1180),
             Some("exchangeStatus" | "l2Book") => (2, 1000),
             Some("userFillsByTime" | "userFills" | "historicalOrders") => (120, 1150),
-            Some("candleSnapshot") => (29, 1000),
+            Some("candleSnapshot") => (CANDLE_WEIGHT, 1000),
             _ => (20, 1000),
         };
         let ticket = reserve(weight, ceiling)?;

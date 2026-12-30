@@ -186,6 +186,11 @@ impl Driver {
                 self.run.authority.reconnect();
                 return self.save("account_changed");
             }
+            if !Venue::placement_headroom() {
+                // Keep the verified snapshot and queue. No speculative order,
+                // durable nonce or signed bytes when the next recheck cannot fit.
+                return self.save("audit");
+            }
             until = (until - terms.cleanup_ms).min((now / BAR_MS + 1) * BAR_MS - 1);
             if until - now < 1000 {
                 None
@@ -250,12 +255,17 @@ impl Driver {
             || (!self.run.withdrawals.is_empty() && self.run.alarm.is_none())
         {
             Duration::from_secs(1)
-        } else if self.run.alarm.is_some() {
+        } else if matches!(
+            self.run.alarm.as_deref(),
+            Some("not_sent_signer" | "not_sent_account_read" | "not_sent_signer_budget")
+        ) {
+            Duration::from_secs(20)
+        } else if self.run.alarm.is_some() || !Venue::audit_headroom() {
             Duration::from_secs(12)
         } else {
             NORMAL_DELAY
         };
-        self.prepare_interpreter(env, clock, delay == NORMAL_DELAY);
+        self.prepare_interpreter(env, clock, delay >= NORMAL_DELAY);
         Ok(delay)
     }
 
@@ -265,7 +275,7 @@ impl Driver {
             && self.synced
             && !self.detaching
             && self.stopping.is_none()
-            && Venue::audit_headroom()
+            && self.run.backoff.is_empty()
             && clock
                 .bounds_ms()
                 .is_ok_and(|(_, high)| high < env.binding.terms().expires_ms)

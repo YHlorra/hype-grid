@@ -152,7 +152,7 @@ def verify_agent(request):
     def info(kind, user):
         # Independent connections, fixed origin, no redirects or action data.
         body = json.dumps({"type": kind, "user": user})
-        with closing(HTTPSConnection(host, timeout=2, context=context)) as conn:
+        with closing(HTTPSConnection(host, timeout=3.5, context=context)) as conn:
             conn.request("POST", "/info", body, {"Content-Type": "application/json"})
             with conn.getresponse() as reply:
                 require(reply.status == 200)
@@ -165,7 +165,7 @@ def verify_agent(request):
         jobs = [pool.submit(info, "userRole", request["account"]),
                 pool.submit(info, "userRole", request["signer"]),
                 pool.submit(info, "extraAgents", request["account"])]
-        _, pending = wait(jobs, timeout=3, return_when=FIRST_EXCEPTION)
+        _, pending = wait(jobs, timeout=4, return_when=FIRST_EXCEPTION)
         require(not pending)
         check_roles(request, *(job.result() for job in jobs))
     finally:

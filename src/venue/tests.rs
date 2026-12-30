@@ -341,7 +341,16 @@ fn unified_spot_only_rejects_malformed_availability_and_duplicate_usdc() {
 fn signer_reserves_full_role_query_weight_and_cancellation_headroom() {
     let venue = Venue::new(Network::Mainnet).unwrap();
     assert!(Venue::audit_headroom());
-    let used = reserve(921, 1060).unwrap();
+    let used = reserve(538, 1060).unwrap();
+    assert!(Venue::audit_headroom());
+    used.store(539, Ordering::Relaxed);
+    assert!(!Venue::audit_headroom());
+    used.store(758, Ordering::Relaxed);
+    assert!(Venue::placement_headroom());
+    used.store(759, Ordering::Relaxed);
+    assert!(!Venue::placement_headroom());
+    // Enough for a signer alone is insufficient for signing plus recheck.
+    used.store(921, Ordering::Relaxed);
     assert!(!Venue::audit_headroom());
     assert_eq!(venue.reserve_signer(), Err(VenueError::RateLimit));
     // Reducing a prior reservation by one makes exactly 140 available.
