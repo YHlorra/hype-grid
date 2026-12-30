@@ -1,5 +1,8 @@
 use super::*;
 
+const NORMAL_DELAY: Duration = Duration::from_secs(8);
+const EVENT_INTERVAL: Duration = Duration::from_secs(2);
+
 impl Driver {
     async fn cycle(&mut self, env: &Environment<'_>, clock: &Clock) -> Result<()> {
         let b = &env.binding;
@@ -26,6 +29,7 @@ impl Driver {
         ) {
             self.run.queue_risk(true);
         }
+        self.prepare_interpreter(env, clock, !matches!(permission, Access::ReadOnly(_)));
         // Risk-reducing operations can still be proven independently on an
         // unhealthy account. Do not overwrite a previous uncertain action.
         let candidates = self.run.withdrawals.clone();
@@ -142,6 +146,11 @@ impl Driver {
             && proof.capacity > 0
             && now + 1 < until - terms.cleanup_ms
         {
+            if self.account_changed() {
+                self.verified = None;
+                self.run.authority.reconnect();
+                return self.save("account_changed");
+            }
             until = (until - terms.cleanup_ms).min((now / BAR_MS + 1) * BAR_MS - 1);
             if until - now < 1000 {
                 None
@@ -202,16 +211,34 @@ impl Driver {
                 return Err(e);
             }
         }
-        let seconds = if !self.run.backoff.is_empty()
+        let delay = if !self.run.backoff.is_empty()
             || (!self.run.withdrawals.is_empty() && self.run.alarm.is_none())
         {
-            1
+            Duration::from_secs(1)
         } else if self.run.alarm.is_some() {
-            12
+            Duration::from_secs(12)
         } else {
-            8
+            NORMAL_DELAY
         };
-        Ok(Duration::from_secs(seconds))
+        self.prepare_interpreter(env, clock, delay == NORMAL_DELAY);
+        Ok(delay)
+    }
+
+    fn prepare_interpreter(&self, env: &Environment<'_>, clock: &Clock, enabled: bool) {
+        if enabled
+            && self.run.authority.intent() == Intent::Running
+            && self.synced
+            && !self.detaching
+            && self.stopping.is_none()
+            && Venue::audit_headroom()
+            && clock
+                .bounds_ms()
+                .is_ok_and(|(_, high)| high < env.binding.terms().expires_ms)
+        {
+            env.signer.prewarm();
+        } else {
+            env.signer.discard_spare();
+        }
     }
 
     pub(super) async fn operate(
@@ -219,6 +246,8 @@ impl Driver {
         mut cycle: impl AsyncFnMut(&mut Self) -> Result<Duration>,
     ) -> Result<()> {
         let mut next = Instant::now();
+        let mut earliest_event = next;
+        let mut normal = false;
         loop {
             if self.detach_requested() {
                 return Ok(());
@@ -232,18 +261,50 @@ impl Driver {
                 }
             }
             if !self.wake && Instant::now() < next {
-                self.wait(sleep(
-                    next.saturating_duration_since(Instant::now())
-                        .min(Duration::from_millis(250)),
-                ))
-                .await?;
+                let pause = next
+                    .saturating_duration_since(Instant::now())
+                    .min(Duration::from_millis(250));
+                // Only shorten ordinary idle time. Never bypass probe, alarm,
+                // cleanup or rate-limit backoff. A notification is not proof.
+                if normal
+                    && Instant::now() >= earliest_event
+                    && let Some(mut rx) = self.changes.take()
+                {
+                    let event = self
+                        .wait(async {
+                            tokio::select! {
+                                _=sleep(pause)=>false,
+                                msg=rx.recv()=>msg.is_some(),
+                            }
+                        })
+                        .await?;
+                    if !rx.is_closed() {
+                        self.changes = Some(rx);
+                    }
+                    if event == Some(true) && Venue::audit_headroom() {
+                        self.wake = true;
+                        earliest_event = Instant::now() + EVENT_INTERVAL;
+                    }
+                } else {
+                    self.wait(sleep(pause)).await?;
+                }
                 if self.detaching {
                     return Ok(());
                 }
                 continue;
             }
             self.wake = false;
+            // The new audit covers changes that arrived before it started.
+            // A later change remains queued and vetoes a stale new order.
+            if let Some(rx) = self.changes.as_mut() {
+                let _ = rx.try_recv();
+            }
             let delay = cycle(self).await?;
+            normal = delay == NORMAL_DELAY
+                && self.run.alarm.is_none()
+                && self.run.backoff.is_empty()
+                && self.run.authority.intent() == Intent::Running
+                && self.stopping.is_none();
             next = Instant::now() + delay;
         }
     }
@@ -372,6 +433,7 @@ pub(crate) async fn launch(mut args: impl Iterator<Item = String>) -> Result<()>
     };
     let (tx, ticks) = mpsc::channel(32);
     let (cmd, commands) = mpsc::channel(8);
+    let (events, changes) = mpsc::channel(1);
     let mut driver = Driver {
         run,
         model,
@@ -379,6 +441,7 @@ pub(crate) async fn launch(mut args: impl Iterator<Item = String>) -> Result<()>
         seq,
         ticks,
         commands,
+        changes: Some(changes),
         detach,
         detaching: false,
         monitor,
@@ -392,6 +455,10 @@ pub(crate) async fn launch(mut args: impl Iterator<Item = String>) -> Result<()>
         wake: false,
     };
     driver.save("start")?;
+    eprintln!(
+        "hype-grid {} live checkpoint restored: seq={seq}",
+        env!("CARGO_PKG_VERSION")
+    );
     let previous = driver.run.ledger.last_close();
     let elapsed = clock.now_ms()? / BAR_MS - previous / BAR_MS;
     if previous > 0 && elapsed > hype_grid::MAX_CHECKPOINT_AGE_MS / BAR_MS {
@@ -434,12 +501,20 @@ pub(crate) async fn launch(mut args: impl Iterator<Item = String>) -> Result<()>
         signer,
     };
     let ingest = tokio::spawn(feed::stream(cfg.network, tx));
+    let notifications = tokio::spawn(changes::stream(
+        cfg.network,
+        cfg.account.clone(),
+        market.coin.clone(),
+        events,
+    ));
     let mut clock = clock;
     let mut sampled = Instant::now();
     let res = driver
         .operate(async |d| d.next_cycle(&env, &mut clock, &mut sampled).await)
         .await;
+    notifications.abort();
     ingest.abort();
+    let _ = notifications.await;
     let _ = ingest.await;
     if res.is_err() {
         eprintln!(

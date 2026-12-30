@@ -213,6 +213,52 @@ class ParserTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 bridge["parse_request"](bad, NOW)
 
+    def test_preload_does_not_read_grants_credentials_or_roles(self):
+        from unittest.mock import Mock, patch
+        forbidden = Mock(side_effect=AssertionError("preload crossed the input boundary"))
+        library, backend = Mock(), Mock()
+        with patch.dict(bridge["preload"].__globals__, signing_library=library, wallet_backend=backend,
+                        agent_wallet=forbidden, local_grant=forbidden, verify_agent=forbidden):
+            bridge["preload"]()
+        library.assert_called_once_with()
+        backend.assert_called_once_with()
+        backend.return_value.assert_not_called()
+        library.return_value.assert_not_called()
+        forbidden.assert_not_called()
+
+    def test_revocation_after_preload_still_blocks_the_signature(self):
+        from io import BytesIO
+        from types import SimpleNamespace
+        from unittest.mock import Mock, patch
+        fake_sys = SimpleNamespace(flags=SimpleNamespace(isolated=1), argv=["bridge.py"],
+                                   stdin=SimpleNamespace(buffer=BytesIO(wire(self.request))))
+        roles, sign, wallet = Mock(), Mock(), Mock()
+        grant = Mock(side_effect=[self.grant, self.grant | {"enabled": False}])
+        with patch.dict(bridge["run"].__globals__, sys=fake_sys, wall_ms=lambda: NOW,
+                        wallet_backend=Mock(), signing_library=lambda: sign, agent_wallet=wallet,
+                        local_grant=grant, verify_agent=roles), patch.dict("os.environ", HYPE_GRID_PRELOAD="1"):
+            with self.assertRaises(ValueError):
+                bridge["run"]()
+        roles.assert_called_once()
+        wallet.assert_called_once()
+        self.assertEqual(grant.call_count, 2)
+        sign.assert_not_called()
+
+    def test_preload_rejects_disabled_grant_before_network_or_wallet_access(self):
+        from io import BytesIO
+        from types import SimpleNamespace
+        from unittest.mock import Mock, patch
+        fake_sys = SimpleNamespace(flags=SimpleNamespace(isolated=1), argv=["bridge.py"],
+                                   stdin=SimpleNamespace(buffer=BytesIO(wire(self.request))))
+        forbidden = Mock(side_effect=AssertionError("revoked grant reached sensitive stage"))
+        with patch.dict(bridge["run"].__globals__, sys=fake_sys, wall_ms=lambda: NOW,
+                        wallet_backend=Mock(), signing_library=lambda: forbidden, agent_wallet=forbidden,
+                        local_grant=lambda: self.grant | {"enabled": False}, verify_agent=forbidden), \
+                patch.dict("os.environ", HYPE_GRID_PRELOAD="1"):
+            with self.assertRaises(ValueError):
+                bridge["run"]()
+        forbidden.assert_not_called()
+
     def test_silent_process_rejection_before_grant(self):
         for line in [b'{"unexpected":"do-not-echo"}\n', b'{}\n{}\n', b'x' * 4097]:
             result = subprocess.run([sys.executable, "-I", "-B", "-S", str(SCRIPT)],

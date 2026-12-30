@@ -248,6 +248,19 @@ impl Venue {
             .map_err(|_| VenueError::Transport)?;
         Ok(Self { network, http })
     }
+    /// Advisory only. Every request still reserves its own weight. Leave
+    /// room for eight statuses, a full fill page, account proof and capacity,
+    /// signer checks, a fresh unified snapshot and one submission.
+    pub fn audit_headroom() -> bool {
+        const ESTIMATE: u32 = 8 * 2 + 120 + 102 + 140 + 82 + 1;
+        REQUESTS.lock().is_ok_and(|q| {
+            q.iter()
+                .filter(|(t, _)| t.elapsed() < Duration::from_secs(60))
+                .map(|(_, ticket)| ticket.load(Ordering::Relaxed))
+                .sum::<u32>()
+                <= 1000 - ESTIMATE
+        })
+    }
     /// The isolated signer queries userRole twice (60 each) and extraAgents once (20).
     pub fn reserve_signer(&self) -> Result<()> {
         reserve(140, 1060).map(|_| ())

@@ -5,7 +5,7 @@ use crate::{
     venue::{OrderState, OrderStatus, VenueError},
 };
 use rust_decimal::Decimal as D;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 /// Query every dispatched, active cloid and the overlapping fill window through
 /// the same bound AccountClient. Preserve history errors, including missing anchors.
@@ -40,9 +40,9 @@ pub fn reconcile(
     let start = evidence.start_ms;
     let end = evidence.end_ms;
     let anchor = ledger
-        .fills()
+        .fills_from(i64::MIN)
+        .next_back()
         .map(|f| f.time)
-        .max()
         .or_else(|| ledger.active().map(|o| o.created).min());
     if start <= 0 || end < start || anchor.is_some_and(|at| !(start..=end).contains(&at)) {
         return Err(Risk::Uncertain);
@@ -107,15 +107,15 @@ pub fn reconcile(
             return Err(Risk::Conflict);
         }
     }
-    let mut known = BTreeSet::new();
-    for old in ledger.fills() {
-        known.insert(old.oid);
-        if let Some((_, status)) = by_oid.get(&old.oid) {
+    for (&oid, (_, status)) in &by_oid {
+        for old in ledger.order_fills(oid) {
             check_fill(market, status, old)?;
         }
+    }
+    for old in ledger.fills_from(start) {
         match rows.remove(&(old.oid, old.tid)) {
             Some(row) if row != old => return Err(Risk::Conflict),
-            None if old.time >= start => return Err(Risk::Uncertain),
+            None => return Err(Risk::Uncertain),
             _ => (),
         }
     }
@@ -125,7 +125,8 @@ pub fn reconcile(
         if let Some(&(id, status)) = by_oid.get(&f.oid) {
             check_fill(market, status, f)?;
             next.fill(id, f.clone())?;
-        } else if known.contains(&f.oid) || ledger.order_by_oid(f.oid).is_some() {
+        } else if ledger.order_by_oid(f.oid).is_some() || ledger.order_fills(f.oid).next().is_some()
+        {
             return Err(Risk::Conflict);
         }
         // Other account orders never establish ownership, even at the same price.
@@ -353,6 +354,70 @@ mod tests {
         e.statuses.clear();
         e.fills.as_mut().unwrap()[0].fee = D::ZERO;
         unchanged(&mut l, &e);
+    }
+
+    #[test]
+    fn checkpoint_indexes_preserve_overlap_and_earlier_partial_checks() {
+        let (mut ledger, id, mut e) = setup(Purpose::Grid);
+        let older = trade(9, dec!(0.2));
+        let anchor = Fill {
+            time: T + 3,
+            ..trade(2, dec!(0.3))
+        };
+        let peer = Fill {
+            time: T + 3,
+            ..trade(1, dec!(0.1))
+        };
+        e.statuses[0].order.remaining = dec!(0.4);
+        e.fills = Ok(vec![anchor.clone(), older.clone(), peer.clone()]);
+        reconcile(&mut ledger, &mainnet_fixture(), &e).unwrap();
+        let encoded = serde_json::to_vec(&ledger).unwrap();
+        let mut copy: Ledger = serde_json::from_slice(&encoded).unwrap();
+        assert_eq!(copy, ledger);
+        assert_eq!(serde_json::to_vec(&copy).unwrap(), encoded);
+        assert_eq!(copy.active().count(), 1);
+        assert_eq!(copy.order_by_oid(7), copy.order(&id));
+        assert_eq!(copy.fills_from(T + 3).count(), 2);
+        e.start_ms = T + 3;
+        e.fills = Ok(vec![anchor.clone()]);
+        unchanged(&mut copy, &e);
+        e.fills = Ok(vec![anchor, peer]);
+        reconcile(&mut copy, &mainnet_fixture(), &e).unwrap();
+        assert_eq!(copy, ledger);
+        // Although outside the window, the first partial still constrains
+        // the status time. Changing its timestamp on replay is also invalid.
+        e.statuses[0].order.time = T + 3;
+        e.statuses[0].time = T + 3;
+        unchanged(&mut copy, &e);
+        e.statuses[0].order.time = T + 1;
+        e.fills.as_mut().unwrap().push(Fill {
+            time: T + 3,
+            ..older
+        });
+        unchanged(&mut copy, &e);
+        copy.terminal(&id, 7, dec!(0.6)).unwrap();
+        assert_eq!(copy.active().count(), 0);
+        assert!(copy.order_by_oid(7).is_some());
+        assert_eq!(ledger.active().count(), 1);
+        let mut bad = serde_json::to_value(&ledger).unwrap();
+        bad["orders"][&id]["id"] = serde_json::json!("mismatch");
+        assert!(serde_json::from_value::<Ledger>(bad).is_err());
+    }
+
+    #[test]
+    fn restart_rejects_ambiguous_order_and_fill_keys() {
+        let (mut l, id, mut e) = setup(Purpose::Grid);
+        finish(&mut e, D::ZERO);
+        e.fills = Ok(vec![trade(1, D::ONE)]);
+        reconcile(&mut l, &mainnet_fixture(), &e).unwrap();
+        let mut checkpoint = serde_json::to_value(&l).unwrap();
+        let mut duplicate = checkpoint["orders"][&id].clone();
+        duplicate["id"] = serde_json::json!("duplicate");
+        checkpoint["orders"]["duplicate"] = duplicate;
+        assert!(serde_json::from_value::<Ledger>(checkpoint).is_err());
+        let mut checkpoint = serde_json::to_value(&l).unwrap();
+        checkpoint["fills"]["7:1"]["tid"] = serde_json::json!(2);
+        assert!(serde_json::from_value::<Ledger>(checkpoint).is_err());
     }
 
     #[test]

@@ -1,5 +1,6 @@
 //! Single writer. Network waits are interruptible by risk, control and close events.
 mod audit;
+mod changes;
 mod config;
 mod runner;
 #[cfg(test)]
@@ -60,6 +61,7 @@ struct Driver {
     seq: u64,
     ticks: mpsc::Receiver<Tick>,
     commands: mpsc::Receiver<String>,
+    changes: Option<mpsc::Receiver<()>>,
     detach: Option<oneshot::Receiver<()>>,
     detaching: bool,
     monitor: Option<Monitor>,
@@ -284,6 +286,9 @@ impl Driver {
             }
         }
     }
+    fn account_changed(&self) -> bool {
+        self.changes.as_ref().is_some_and(|rx| !rx.is_empty())
+    }
     fn fresh(&self, now: i64) -> bool {
         self.synced
             && self
@@ -321,7 +326,8 @@ impl Driver {
                 o.phase == Phase::Cancelling && !matches!(access, Access::ReadOnly(_))
             }
             Action::Place(_) => {
-                if access != Access::Trading
+                if self.account_changed()
+                    || access != Access::Trading
                     || o.phase != Phase::Unknown
                     || l.halted()
                     || l.direction() != 0
@@ -368,7 +374,13 @@ impl Driver {
         self.verified = None;
         self.run.preparing = Some(p.id.clone());
         self.save("preparing")?;
-        let signer_result = if env.venue.reserve_signer().is_ok() {
+        let signer_reserved = env.venue.reserve_signer().is_ok();
+        let mut blocked = if signer_reserved {
+            "not_sent_signer"
+        } else {
+            "not_sent_signer_budget"
+        };
+        let signer_result = if signer_reserved {
             self.prepare(env.signer.sign(&env.binding, &p), revision)
                 .await?
                 .and_then(|r| r.ok())
@@ -411,6 +423,13 @@ impl Driver {
                         })
                 }),
             };
+            blocked = if same {
+                "not_sent_final_check"
+            } else if checked.is_none() {
+                "not_sent_account_read"
+            } else {
+                "not_sent_account_check"
+            };
             if same
                 && let Ok((_, now)) = clock.bounds_ms()
                 && let Ok(cfg) = Config::read(env.path)
@@ -430,13 +449,19 @@ impl Driver {
         let Some(bytes) = valid else {
             self.run.unsent(&p, &before, queue)?;
             if !self.detaching {
-                self.inhibit("not_sent_signer_or_recheck", false)?;
+                if self.revision != revision
+                    || (matches!(p.action, Action::Place(_)) && self.account_changed())
+                {
+                    blocked = "not_sent_interrupted";
+                }
+                self.inhibit(blocked, false)?;
             }
             return self.save("not_sent");
         };
         // Only this transition creates an uncertain transport outcome on restart.
         self.save("intent")?;
         let still_valid = self.commands.is_empty()
+            && (matches!(p.action, Action::Cancel(_)) || !self.account_changed())
             && self.ticks.is_empty()
             && !self.ticks.is_closed()
             && clock.bounds_ms().is_ok_and(|(_, high)| {

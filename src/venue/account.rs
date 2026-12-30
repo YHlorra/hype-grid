@@ -7,6 +7,8 @@ pub struct AccountClient<'a> {
     pub(super) venue: &'a Venue,
     pub(super) market: &'a Market,
     pub(super) user: &'a str,
+    // Scheduling hint only. The post-signature request always reads mode again.
+    mode_hint: std::sync::atomic::AtomicU8,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -68,6 +70,7 @@ impl Venue {
             venue: self,
             market,
             user: address,
+            mode_hint: 0.into(),
         })
     }
 }
@@ -83,26 +86,35 @@ impl AccountClient<'_> {
         Ok(cap.saturating_sub(used))
     }
     pub async fn snapshot(&self, ledger: &Ledger) -> Result<Snapshot> {
-        let abstraction = self.query("userAbstraction").await?;
-        let clearinghouse = match abstraction.as_str() {
-            Some("disabled") => None,
-            Some("unifiedAccount") => Some(self.query("clearinghouseState").await?),
+        let hint = match self.mode_hint.load(Ordering::Relaxed) {
+            1 => false,
+            2 => true,
+            _ => return self.begin_snapshot().await?.finish(ledger).await,
+        };
+        let predicted = AccountRead {
+            client: self,
+            unified: hint,
+        };
+        let (actual, snapshot) = tokio::try_join!(self.begin_snapshot(), predicted.finish(ledger))?;
+        if actual.unified != hint {
+            // Never use funds sampled across a mode change.
+            return Err(VenueError::Account);
+        }
+        Ok(snapshot)
+    }
+    /// Single-use mode check bound to this client. Never cache across audits
+    /// or reuse the pre-signing observation for the final recheck.
+    pub async fn begin_snapshot(&self) -> Result<AccountRead<'_, '_>> {
+        let unified = match self.query("userAbstraction").await?.as_str() {
+            Some("disabled") => false,
+            Some("unifiedAccount") => true,
             _ => return Err(VenueError::Account),
         };
-        let (rates, orders, balances) = tokio::try_join!(
-            self.query("userFees"),
-            self.query("frontendOpenOrders"),
-            self.query("spotClearinghouseState")
-        )?;
-        let fees = parse_fees(&rates)?;
-        let (account, open) = parse_account(self.market, ledger, &balances, &orders)?;
-        if let Some(clearinghouse) = clearinghouse {
-            verify_unified_spot_only(&clearinghouse, &balances, &orders, account.total_cash)?;
-        }
-        Ok(Snapshot {
-            account,
-            fees,
-            open,
+        self.mode_hint
+            .store(if unified { 2 } else { 1 }, Ordering::Relaxed);
+        Ok(AccountRead {
+            client: self,
+            unified,
         })
     }
     pub async fn order_status(&self, key: OrderId<'_>) -> Result<OrderStatus> {
@@ -116,6 +128,39 @@ impl AccountClient<'_> {
             .info(json!({"type":"orderStatus","user":self.user,"oid":oid}))
             .await?;
         parse_status(self.market, key, &v)
+    }
+}
+
+pub struct AccountRead<'a, 'v> {
+    client: &'a AccountClient<'v>,
+    unified: bool,
+}
+
+impl AccountRead<'_, '_> {
+    pub async fn finish(self, ledger: &Ledger) -> Result<Snapshot> {
+        let client = self.client;
+        let (rates, orders, balances, clearinghouse) = tokio::try_join!(
+            client.query("userFees"),
+            client.query("frontendOpenOrders"),
+            client.query("spotClearinghouseState"),
+            async {
+                if self.unified {
+                    client.query("clearinghouseState").await.map(Some)
+                } else {
+                    Ok(None)
+                }
+            }
+        )?;
+        let fees = parse_fees(&rates)?;
+        let (account, open) = parse_account(self.client.market, ledger, &balances, &orders)?;
+        if let Some(clearinghouse) = clearinghouse {
+            verify_unified_spot_only(&clearinghouse, &balances, &orders, account.total_cash)?;
+        }
+        Ok(Snapshot {
+            account,
+            fees,
+            open,
+        })
     }
 }
 

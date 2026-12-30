@@ -12,8 +12,12 @@ pub(super) struct Proof {
     pub observed: i64,
 }
 
-fn window(ledger: &Ledger, statuses: &[OrderStatus], start: i64) -> (i64, bool) {
-    let anchor = ledger.fills().map(|f| f.time).max();
+fn window(
+    ledger: &Ledger,
+    statuses: &[OrderStatus],
+    start: i64,
+    anchor: Option<i64>,
+) -> (i64, bool) {
     let from = anchor
         .or_else(|| ledger.active().map(|o| o.created).min())
         .unwrap_or(start);
@@ -41,19 +45,22 @@ pub(super) async fn collect(
         .try_collect()
         .await?;
     let end = clock.bounds_ms()?.0;
-    let (from, need) = window(&ledger, &statuses, start);
-    let anchor = ledger.fills().max_by_key(|f| f.time).cloned();
-    let fills = if need {
-        let owned = ledger
-            .known_oids()
-            .chain(statuses.iter().map(|s| s.order.oid))
-            .collect();
+    let anchor = ledger.fills_from(i64::MIN).next_back();
+    let (from, need) = window(&ledger, &statuses, start, anchor.map(|f| f.time));
+    // The fill window is already closed. Check account mode while fetching
+    // the overlap, but read balances and resting orders only after replay.
+    let history = async {
+        if !need {
+            return Ok(Vec::new());
+        }
+
         client
-            .scoped_fills(from, end, anchor.as_ref(), Some(owned))
-            .await?
-    } else {
-        vec![]
+            .filtered_fills(from, end, anchor, |oid| {
+                ledger.order_by_oid(oid).is_some() || statuses.iter().any(|s| s.order.oid == oid)
+            })
+            .await
     };
+    let (account, fills) = tokio::try_join!(biased; client.begin_snapshot(), history)?;
     let evidence = Evidence {
         market: m.clone(),
         start_ms: from,
@@ -64,7 +71,7 @@ pub(super) async fn collect(
     reconcile(&mut ledger, m, &evidence)?;
     Session::reopen_expired(&mut ledger, &deadlines, &evidence, observed)?;
     let (mut snapshot, capacity) =
-        tokio::try_join!(client.snapshot(&ledger), client.request_capacity())?;
+        tokio::try_join!(account.finish(&ledger), client.request_capacity())?;
     // frontendOpenOrders may omit cloid. Attach it only via the separate
     // orderStatus query whose asset, oid, side, size and price were reconciled.
     for row in &mut snapshot.open {

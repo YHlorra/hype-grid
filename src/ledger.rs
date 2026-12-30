@@ -9,7 +9,10 @@ use crate::{
 };
 use rust_decimal::{Decimal as D, dec};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
 
 const ZERO: D = D::ZERO;
 const ONE: D = D::ONE;
@@ -213,6 +216,105 @@ pub struct Available {
     pub gap: D,
 }
 
+/// Derived indexes are rebuilt from the original checkpoint map. Cloning a
+/// candidate ledger shares immutable history until an order actually changes.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(try_from = "BTreeMap<String, Order>")]
+struct Orders {
+    rows: Arc<BTreeMap<String, Order>>,
+    active: BTreeSet<String>,
+    by_oid: Arc<BTreeMap<u64, String>>,
+}
+
+impl Serialize for Orders {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        self.rows.serialize(serializer)
+    }
+}
+
+impl TryFrom<BTreeMap<String, Order>> for Orders {
+    type Error = Risk;
+
+    fn try_from(rows: BTreeMap<String, Order>) -> Result<Self, Risk> {
+        let mut active = BTreeSet::new();
+        let mut by_oid = BTreeMap::new();
+        for (id, o) in &rows {
+            if id != &o.id
+                || o.oid
+                    .is_some_and(|oid| oid == 0 || by_oid.insert(oid, id.clone()).is_some())
+            {
+                return Err(Risk::Ownership);
+            }
+            if o.phase != Phase::Closed {
+                active.insert(id.clone());
+            }
+        }
+        Ok(Self {
+            rows: Arc::new(rows),
+            active,
+            by_oid: Arc::new(by_oid),
+        })
+    }
+}
+
+impl Orders {
+    fn update(&mut self, id: &str) -> Result<&mut Order, Risk> {
+        Arc::make_mut(&mut self.rows)
+            .get_mut(id)
+            .ok_or(Risk::Ownership)
+    }
+
+    fn close(&mut self, id: &str) -> Result<(), Risk> {
+        self.update(id)?.close();
+        self.active.remove(id);
+        Ok(())
+    }
+}
+
+/// Preserve the checkpoint's original keys and ordering. The two indexes
+/// serve different checks: completeness of the inclusive replay window and
+/// prior partial fills of orders whose status is being verified.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(try_from = "BTreeMap<String, Fill>")]
+struct Fills(Arc<FillIndex>);
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct FillIndex {
+    rows: BTreeMap<String, Fill>,
+    by_time: BTreeMap<(i64, u64, u64), String>,
+    by_order: BTreeMap<u64, BTreeSet<String>>,
+}
+
+impl Serialize for Fills {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        self.0.rows.serialize(serializer)
+    }
+}
+
+impl TryFrom<BTreeMap<String, Fill>> for Fills {
+    type Error = Risk;
+
+    fn try_from(rows: BTreeMap<String, Fill>) -> Result<Self, Risk> {
+        let mut fills = Self::default();
+        for (key, f) in rows {
+            if key != format!("{}:{}", f.oid, f.tid) {
+                return Err(Risk::Conflict);
+            }
+            fills.insert(key, f);
+        }
+        Ok(fills)
+    }
+}
+
+impl Fills {
+    fn insert(&mut self, key: String, f: Fill) {
+        let index = Arc::make_mut(&mut self.0);
+        index.by_time.insert((f.time, f.oid, f.tid), key.clone());
+        index.by_order.entry(f.oid).or_default().insert(key.clone());
+        index.rows.insert(key, f);
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Ledger {
     limits: Limits,
@@ -223,8 +325,8 @@ pub struct Ledger {
     #[serde(default)]
     initial_equity: Option<D>,
     lots: Vec<Lot>,
-    orders: BTreeMap<String, Order>,
-    fills: BTreeMap<String, Fill>,
+    orders: Orders,
+    fills: Fills,
     pub(crate) due: Vec<Due>,
     last_close: i64,
     direction: i8,
@@ -265,8 +367,8 @@ impl Ledger {
             initial_hype,
             initial_equity: None,
             lots,
-            orders: BTreeMap::new(),
-            fills: BTreeMap::new(),
+            orders: Orders::default(),
+            fills: Fills::default(),
             due: Vec::new(),
             last_close: 0,
             direction: 0,
@@ -320,19 +422,36 @@ impl Ledger {
         &self.lots
     }
     pub fn active(&self) -> impl Iterator<Item = &Order> {
-        self.orders.values().filter(|o| o.phase != Phase::Closed)
+        self.orders.active.iter().map(|id| &self.orders.rows[id])
     }
     pub fn fills(&self) -> impl Iterator<Item = &Fill> {
-        self.fills.values()
+        self.fills.0.rows.values()
+    }
+    pub fn fills_from(&self, start: i64) -> impl DoubleEndedIterator<Item = &Fill> {
+        let index = &self.fills.0;
+        index
+            .by_time
+            .range((start, 0, 0)..)
+            .map(|(_, key)| &index.rows[key])
+    }
+    #[cfg(feature = "app")]
+    pub(crate) fn order_fills(&self, oid: u64) -> impl Iterator<Item = &Fill> {
+        let index = &self.fills.0;
+        index
+            .by_order
+            .get(&oid)
+            .into_iter()
+            .flatten()
+            .map(|key| &index.rows[key])
     }
     pub fn known_oids(&self) -> impl Iterator<Item = u64> {
-        self.orders.values().filter_map(|o| o.oid)
+        self.orders.by_oid.keys().copied()
     }
     pub fn order_by_oid(&self, oid: u64) -> Option<&Order> {
-        self.orders.values().find(|o| o.oid == Some(oid))
+        self.orders.by_oid.get(&oid).map(|id| &self.orders.rows[id])
     }
     pub fn order(&self, id: &str) -> Option<&Order> {
-        self.orders.get(id)
+        self.orders.rows.get(id)
     }
     pub fn released(&self) -> bool {
         self.released
@@ -605,10 +724,11 @@ impl Ledger {
             Side::Sell if exposure <= funds.hype => self.allocation(price, exposure)?,
             _ => return Err(Risk::Funds),
         };
-        if self.orders.contains_key(&id) {
+        if self.orders.rows.contains_key(&id) {
             return Err(Risk::Conflict);
         }
-        self.orders.insert(
+        self.orders.active.insert(id.clone());
+        Arc::make_mut(&mut self.orders.rows).insert(
             id.clone(),
             Order {
                 id: id.clone(),
@@ -646,7 +766,7 @@ impl Ledger {
         self.dispatch_checked(id, &self.simulated_account())
     }
     pub fn dispatch_checked(&mut self, id: &str, account: &Account) -> Result<(), Risk> {
-        let o = self.orders.get(id).ok_or(Risk::Ownership)?;
+        let o = self.orders.rows.get(id).ok_or(Risk::Ownership)?;
         if o.phase != Phase::Prepared || self.active().any(Order::pending) {
             return Err(Risk::Uncertain);
         }
@@ -660,40 +780,39 @@ impl Ledger {
         if o.side == Side::Buy && !self.buy_funded(o, &funds) {
             return Err(Risk::Funds);
         }
-        self.orders.get_mut(id).ok_or(Risk::Ownership)?.phase = Phase::Unknown;
+        self.orders.update(id)?.phase = Phase::Unknown;
         Ok(())
     }
     pub fn rejected(&mut self, id: &str) -> Result<(), Risk> {
-        let o = self.orders.get_mut(id).ok_or(Risk::Ownership)?;
+        let o = self.orders.update(id)?;
         if o.oid.is_some() || !matches!(o.phase, Phase::Prepared | Phase::Unknown) {
             return Err(Risk::Conflict);
         }
-        o.close();
         o.terminal = Some(ZERO);
-        Ok(())
+        self.orders.close(id)
     }
     pub fn ack(&mut self, id: &str, oid: u64) -> Result<(), Risk> {
-        if oid == 0
-            || self
-                .orders
-                .values()
-                .any(|o| o.id != id && o.oid == Some(oid))
-        {
+        if oid == 0 {
             return Err(Risk::Conflict);
         }
-        let o = self.orders.get_mut(id).ok_or(Risk::Ownership)?;
-        if o.oid == Some(oid) {
-            return Ok(());
+        if let Some(known) = self.orders.by_oid.get(&oid) {
+            return if known == id {
+                Ok(())
+            } else {
+                Err(Risk::Conflict)
+            };
         }
+        let o = self.orders.update(id)?;
         if o.phase != Phase::Unknown || o.oid.is_some() {
             return Err(Risk::Conflict);
         }
         o.oid = Some(oid);
         o.phase = Phase::Open;
+        Arc::make_mut(&mut self.orders.by_oid).insert(oid, id.to_owned());
         Ok(())
     }
     pub fn cancel(&mut self, id: &str, oid: u64) -> Result<(), Risk> {
-        let o = self.orders.get_mut(id).ok_or(Risk::Ownership)?;
+        let o = self.orders.update(id)?;
         if o.oid != Some(oid) || o.phase != Phase::Open {
             return Err(Risk::Ownership);
         }
@@ -702,7 +821,7 @@ impl Ledger {
     }
     #[cfg(feature = "app")]
     pub(crate) fn undo_cancel(&mut self, id: &str) -> Result<(), Risk> {
-        let o = self.orders.get_mut(id).ok_or(Risk::Ownership)?;
+        let o = self.orders.update(id)?;
         if o.phase != Phase::Cancelling {
             return Err(Risk::Conflict);
         }
@@ -710,7 +829,7 @@ impl Ledger {
         Ok(())
     }
     pub fn terminal(&mut self, id: &str, oid: u64, cumulative: D) -> Result<(), Risk> {
-        let o = self.orders.get_mut(id).ok_or(Risk::Ownership)?;
+        let o = self.orders.update(id)?;
         if o.oid != Some(oid) {
             return Err(Risk::Ownership);
         }
@@ -722,19 +841,19 @@ impl Ledger {
         }
         o.terminal = Some(cumulative);
         if cumulative == o.filled {
-            o.close();
+            self.orders.close(id)?;
         } else {
             o.phase = Phase::Reconciling;
         }
         Ok(())
     }
     pub fn fill(&mut self, id: &str, f: Fill) -> Result<bool, Risk> {
-        let mut o = self.orders.get(id).cloned().ok_or(Risk::Ownership)?;
+        let mut o = self.orders.rows.get(id).cloned().ok_or(Risk::Ownership)?;
         if o.oid != Some(f.oid) || o.side != f.side {
             return Err(Risk::Ownership);
         }
         let key = format!("{}:{}", f.oid, f.tid);
-        if let Some(old) = self.fills.get(&key) {
+        if let Some(old) = self.fills.0.rows.get(&key) {
             return if old == &f {
                 Ok(false)
             } else {
@@ -859,6 +978,7 @@ impl Ledger {
         o.filled += f.qty;
         if o.filled == o.qty || o.terminal == Some(o.filled) {
             o.close();
+            self.orders.active.remove(id);
             o.terminal = Some(o.filled);
         }
         self.cash = cash;
@@ -870,7 +990,7 @@ impl Ledger {
             time: f.time,
             purpose: Purpose::Pair,
         });
-        self.orders.insert(o.id.clone(), o);
+        Arc::make_mut(&mut self.orders.rows).insert(o.id.clone(), o);
         self.fills.insert(key, f);
         Ok(true)
     }

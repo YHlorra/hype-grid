@@ -173,9 +173,7 @@ def verify_agent(request):
         pool.shutdown(wait=False, cancel_futures=True)
 
 
-def agent_wallet(request):
-    from eth_account import Account
-
+def wallet_backend():
     if sys.platform == "win32":
         from keyring.backends.Windows import WinVaultKeyring as Store
     elif sys.platform == "darwin":
@@ -185,6 +183,13 @@ def agent_wallet(request):
     else:
         raise ValueError
 
+    return Store
+
+
+def agent_wallet(request):
+    from eth_account import Account
+
+    Store = wallet_backend()
     service = f'hype-grid/{request["network"]}/{request["account"]}'
     secret = Store().get_password(service, request["signer"])
     require(isinstance(secret, str) and re.fullmatch(r"0x[0-9a-fA-F]{64}", secret))
@@ -216,17 +221,33 @@ def local_grant():
     return decode(data)
 
 
-def run():
-    require(sys.flags.isolated and len(sys.argv) == 1)
-    line = sys.stdin.buffer.read(MAX_INPUT + 1)
-    request = parse_request(line, wall_ms())
-    check_grant(request, local_grant(), wall_ms())
+def signing_library():
     from importlib.metadata import version
 
     require(version("hyperliquid-python-sdk") == "0.24.1" and version("keyring") == "25.7.0"
             and version("eth-account") == "0.13.7")
     from hyperliquid.utils.signing import sign_l1_action
+    return sign_l1_action
 
+
+def preload():
+    # Import classes only. Never open the keyring, read the local grant,
+    # contact the network or construct a wallet while awaiting input.
+    signing_library()
+    wallet_backend()
+    import ssl
+    import http.client
+    import concurrent.futures
+
+
+def run():
+    require(sys.flags.isolated and len(sys.argv) == 1)
+    if os.environ.pop("HYPE_GRID_PRELOAD", None) == "1":
+        preload()
+    line = sys.stdin.buffer.read(MAX_INPUT + 1)
+    request = parse_request(line, wall_ms())
+    check_grant(request, local_grant(), wall_ms())
+    sign_l1_action = signing_library()
     verify_agent(request)
     check_time(request, wall_ms())
     wallet = agent_wallet(request)

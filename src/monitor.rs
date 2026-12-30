@@ -20,7 +20,6 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
-    collections::BTreeMap,
     fs,
     io::{self, IsTerminal, Write},
     net::Ipv4Addr,
@@ -203,6 +202,13 @@ impl Archive {
             "fill_conflict" => "成交记录冲突",
             "account_not_balanced" => "账户与账本未核平",
             "not_sent_signer_or_recheck" => "发送前检查未通过",
+            "not_sent_signer_budget" => "签名前请求额度不足，未发送",
+            "not_sent_signer" => "签名环节未通过，未发送",
+            "not_sent_account_read" => "签名后未取得有效账户快照，未发送",
+            "not_sent_account_check" => "签名后余额、费率或挂单检查未通过，未发送",
+            "not_sent_final_check" => "发送前最终检查未通过，未发送",
+            "not_sent_interrupted" => "准备期间状态变化，未发送",
+            "transport_preflight_rejected" => "提交前本地检查未通过，未发送",
             "address_limit" => "账户请求额度不足",
             "read_only_Expired" | "read_only_expired" => "授权到期，仅查账",
             "read_only_Revoked" | "read_only_revoked" => "授权已撤销，仅查账",
@@ -260,13 +266,14 @@ impl Archive {
             Network::Testnet => "测试网",
         };
         // Ledger keys are not chronological. Never emit the exchange IDs used for tie breaking.
-        let mut fills = BTreeMap::new();
-        for f in ledger.fills().filter(|f| f.time <= now) {
-            fills.insert((f.time, f.oid, f.tid), f);
-            if fills.len() > SNAPSHOT_WINDOW {
-                fills.pop_first();
-            }
-        }
+        let mut fills = ledger
+            .fills_from(i64::MIN)
+            .rev()
+            .filter(|f| f.time <= now)
+            .take(SNAPSHOT_WINDOW)
+            .map(view::fill)
+            .collect::<Vec<_>>();
+        fills.reverse();
         let frame = Frame {
             summary,
             signal: signal.clone(),
@@ -276,7 +283,7 @@ impl Archive {
             market: format!("{} · {network}", signal.market),
             funds: view::funds(ledger, signal.close, available),
             orders: view::orders(ledger, Some((0, &run.withdrawals))),
-            fills: fills.into_values().map(view::fill).collect(),
+            fills,
             crash: run.circuit.active.map(view::crash_label),
             mode: "live".into(),
         };

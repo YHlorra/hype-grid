@@ -9,11 +9,12 @@ use sha2::{Digest, Sha256};
 use std::{
     path::{Path, PathBuf},
     process::Stdio,
+    sync::{Arc, Mutex},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
-    process::Command,
+    process::{Child, Command},
     time::timeout,
 };
 
@@ -29,6 +30,19 @@ pub struct Signer {
     bridge: PathBuf,
     agent: String,
     account: String,
+    spare: Arc<Mutex<Option<Spare>>>,
+}
+
+struct Spare {
+    child: Child,
+    started: std::time::Instant,
+}
+
+impl Spare {
+    fn usable(&mut self) -> bool {
+        self.started.elapsed() < Duration::from_secs(60)
+            && matches!(self.child.try_wait(), Ok(None))
+    }
 }
 
 #[derive(Serialize)]
@@ -151,6 +165,7 @@ impl Signer {
             bridge: bridge.to_owned(),
             agent: agent.to_ascii_lowercase(),
             account: account.to_ascii_lowercase(),
+            spare: Arc::default(),
         })
     }
 
@@ -204,7 +219,7 @@ impl Signer {
         Ok(line)
     }
 
-    async fn invoke(&self, input: &[u8]) -> Result<Signature, SignError> {
+    fn spawn(&self, preload: bool) -> Result<Child, SignError> {
         let mut cmd = Command::new(&self.python);
         cmd.args(["-I", "-B"])
             .arg(&self.bridge)
@@ -230,7 +245,47 @@ impl Signer {
                 cmd.env("DBUS_SESSION_BUS_ADDRESS", bus);
             }
         }
-        let mut child = cmd.spawn().map_err(|_| SignError)?;
+        if preload {
+            cmd.env("HYPE_GRID_PRELOAD", "1");
+        }
+        cmd.spawn().map_err(|_| SignError)
+    }
+
+    /// At most one empty, one-shot interpreter. It receives neither a request
+    /// nor wallet data during preload. It is never returned to the pool.
+    pub fn prewarm(&self) {
+        if let Ok(mut slot) = self.spare.lock() {
+            if slot.as_mut().is_some_and(Spare::usable) {
+                return;
+            }
+            *slot = None;
+            if let Ok(child) = self.spawn(true) {
+                *slot = Some(Spare {
+                    child,
+                    started: std::time::Instant::now(),
+                });
+            }
+        }
+    }
+
+    pub fn discard_spare(&self) {
+        if let Ok(mut slot) = self.spare.lock() {
+            *slot = None;
+        }
+    }
+
+    async fn invoke(&self, input: &[u8]) -> Result<Signature, SignError> {
+        let spare = self.spare.lock().map_err(|_| SignError)?.take();
+        let mut child = match spare {
+            Some(mut spare) => {
+                if spare.usable() {
+                    spare.child
+                } else {
+                    self.spawn(false)?
+                }
+            }
+            None => self.spawn(false)?,
+        };
         let mut stdin = child.stdin.take().ok_or(SignError)?;
         stdin.write_all(input).await.map_err(|_| SignError)?;
         drop(stdin);

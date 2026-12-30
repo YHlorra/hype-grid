@@ -4,7 +4,9 @@
 
 Run a HYPE/USDC spot grid on Hyperliquid and replay its decisions locally. Click a candle to see why the grid changed. Expand a sell order to see which lots it draws from and what each one cost.
 
-**Start offline.** The demo uses synthetic prices and simulated orders. You don't need a wallet or API key. Live trading is experimental and hasn't been tested end to end with an exchange account. Keep real funds out of this build.
+**Start offline.** The demo uses synthetic prices and simulated orders. You don't need a wallet or API key. Live trading is experimental and has not passed production acceptance. Keep real funds out of this build.
+
+**Version 0.2.0** rebuilds order and fill indexes from existing checkpoints. Account notifications can wake reconciliation early. New orders still require fresh exchange data after signing. The optional signer preloads libraries in a one-shot process. See [operation and upgrade notes](docs/operations.md) and [offline checks](docs/run-log.md).
 
 ![HYPE Grid at decision 48 with the crash guard active and four sell orders open](docs/screens/terminal.png)
 

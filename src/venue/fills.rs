@@ -41,13 +41,13 @@ pub fn parse_fill(market: &Market, row: &Value) -> Result<Fill> {
 
 /// Full pages are evidence, but only a non-saturated subwindow can confirm them.
 #[derive(Default)]
-struct History {
+struct History<'a> {
     seen: BTreeSet<(i64, String, u64, u64)>,
     confirmed: BTreeSet<(i64, String, u64, u64)>,
     fills: BTreeMap<(i64, u64, u64), Fill>,
-    owned: Option<BTreeSet<u64>>,
+    owned: Option<&'a (dyn Fn(u64) -> bool + Sync)>,
 }
-impl History {
+impl History<'_> {
     fn page(&mut self, market: &Market, start: i64, end: i64, v: &Value) -> Result<Option<i64>> {
         let rows = v.as_array().ok_or(Data)?;
         let full = rows.len() >= 500;
@@ -74,7 +74,7 @@ impl History {
             if !full {
                 self.confirmed.insert(key);
             }
-            if coin == market.coin && self.owned.as_ref().is_none_or(|ids| ids.contains(&oid)) {
+            if coin == market.coin && self.owned.is_none_or(|accept| accept(oid)) {
                 let f = parse_fill(market, row)?;
                 let prev = self
                     .fills
@@ -127,6 +127,20 @@ impl AccountClient<'_> {
         anchor: Option<&Fill>,
         owned: Option<BTreeSet<u64>>,
     ) -> Result<Vec<Fill>> {
+        self.filtered_fills(start_ms, end_ms, anchor, |oid| {
+            owned.as_ref().is_none_or(|ids| ids.contains(&oid))
+        })
+        .await
+    }
+    /// Membership can be checked against the ledger index without copying
+    /// the full set of historical order IDs on each page or audit.
+    pub async fn filtered_fills(
+        &self,
+        start_ms: i64,
+        end_ms: i64,
+        anchor: Option<&Fill>,
+        owned: impl Fn(u64) -> bool + Sync,
+    ) -> Result<Vec<Fill>> {
         if start_ms <= 0
             || end_ms < start_ms
             || anchor.is_some_and(|f| f.time <= 0 || f.time > end_ms)
@@ -135,7 +149,7 @@ impl AccountClient<'_> {
         }
         let start = anchor.map_or(start_ms, |f| f.time.min(start_ms));
         let mut history = History {
-            owned,
+            owned: Some(&owned),
             ..History::default()
         };
         let mut windows = vec![(start, end_ms)];
@@ -180,7 +194,7 @@ mod tests {
         manual["crossed"] = json!(true);
         manual["oid"] = json!(8);
         let mut h = History {
-            owned: Some([7].into()),
+            owned: Some(&|oid| oid == 7),
             ..History::default()
         };
         let m = mainnet_fixture();

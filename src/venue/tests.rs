@@ -340,7 +340,9 @@ fn unified_spot_only_rejects_malformed_availability_and_duplicate_usdc() {
 #[test]
 fn signer_reserves_full_role_query_weight_and_cancellation_headroom() {
     let venue = Venue::new(Network::Mainnet).unwrap();
+    assert!(Venue::audit_headroom());
     let used = reserve(921, 1060).unwrap();
+    assert!(!Venue::audit_headroom());
     assert_eq!(venue.reserve_signer(), Err(VenueError::RateLimit));
     // Reducing a prior reservation by one makes exactly 140 available.
     used.store(920, Ordering::Relaxed);

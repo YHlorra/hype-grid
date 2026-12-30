@@ -1,6 +1,7 @@
 """Bounded, isolated Chromium test of the compiled app (no wallet or public network)."""
 import argparse
 import json
+import os
 import re
 import subprocess
 import sys
@@ -397,7 +398,7 @@ def main():
     output=ROOT/('docs/screens' if args.shots else 'target/browser')
     output.mkdir(parents=True,exist_ok=True)
     with tempfile.TemporaryDirectory(dir=ROOT/'target') as tmp, sync_playwright() as p:
-        browser=p.chromium.launch(headless=True,args=['--mute-audio','--disable-background-networking'])
+        browser=p.chromium.launch(headless=True, executable_path=os.getenv('HYPE_GRID_TEST_CHROMIUM'), args=['--mute-audio','--disable-background-networking'])
         print('Chromium',browser.version)
         context=browser.new_context(viewport={'width':1440,'height':900},locale='zh-CN',timezone_id='UTC',service_workers='block')
         page=context.new_page()

@@ -175,7 +175,7 @@ fn scan(
     scope: &str,
     first: u64,
     last: u64,
-    mut visit: impl FnMut(u64, Vec<u8>),
+    mut visit: impl FnMut(u64, &[u8]),
 ) -> Result<(), StoreError> {
     let mut stmt = db.prepare_cached(
         "SELECT seq, snapshot, digest FROM snapshots WHERE seq BETWEEN ?1 AND ?2 ORDER BY seq",
@@ -184,9 +184,10 @@ fn scan(
     let mut rows = stmt.query([first as i64, last as i64])?;
     for seq in first..=last {
         let row = rows.next()?.ok_or(StoreError::Corrupt)?;
-        let snapshot: Vec<u8> = row.get(1)?;
+        let snapshot = row.get_ref(1)?.as_blob().map_err(|_| StoreError::Corrupt)?;
         if row.get::<_, i64>(0)? != seq as i64
-            || row.get::<_, Vec<u8>>(2)? != snapshot_hash(scope, seq, &snapshot)
+            || row.get_ref(2)?.as_blob().map_err(|_| StoreError::Corrupt)?
+                != snapshot_hash(scope, seq, snapshot)
         {
             return Err(StoreError::Corrupt);
         }
@@ -332,7 +333,9 @@ impl Store {
         let tx = self.db.unchecked_transaction()?;
         let mut result = None;
         if (1..=head_seq(&tx, &self.scope)?).contains(&seq) {
-            scan(&tx, &self.scope, seq, seq, |_, data| result = Some(data))?;
+            scan(&tx, &self.scope, seq, seq, |_, data| {
+                result = Some(data.to_vec())
+            })?;
         }
         tx.commit()?;
         Ok(result)
@@ -346,7 +349,7 @@ impl Store {
         let mut result = Vec::new();
         if first <= last {
             scan(&tx, &self.scope, first, last, |seq, data| {
-                result.push((seq, data))
+                result.push((seq, data.to_vec()))
             })?;
         }
         tx.commit()?;

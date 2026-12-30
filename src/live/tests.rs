@@ -69,6 +69,7 @@ fn test_driver() -> (Fixture, Driver, Binding, Snapshot) {
         seq: 0,
         ticks: mpsc::channel(2).1,
         commands: mpsc::channel(2).1,
+        changes: None,
         detach: None,
         detaching: false,
         monitor: None,
@@ -377,6 +378,11 @@ fn support_bid_survives_final_check_and_audit_but_not_restart() {
     assert_eq!(d.run.ledger.order(&id).unwrap().purpose, Purpose::Support);
     let pending = d.run.reserve(id.clone(), action, at, at + 5000).unwrap();
     assert!(d.final_check(&binding, &pending, at + 1, d.revision, Some(&snap.account)));
+    let (tx, rx) = mpsc::channel(1);
+    d.changes = Some(rx);
+    tx.try_send(()).unwrap();
+    assert!(!d.final_check(&binding, &pending, at + 1, d.revision, Some(&snap.account)));
+    d.changes = None;
     let mut held = snap.account.clone();
     held.free_cash = dec!(10);
     assert!(!d.final_check(&binding, &pending, at + 1, d.revision, Some(&held)));
@@ -742,4 +748,133 @@ fn committed_risk_queue_latency() {
         samples[(len * 99).div_ceil(100) - 1],
         samples[len - 1]
     );
+}
+
+#[tokio::test]
+async fn account_hint_wakes_one_normal_cycle_without_mutating_the_ledger() {
+    let (_dir, mut d, _, _) = test_driver();
+    let (_market, ticks) = mpsc::channel(1);
+    d.ticks = ticks;
+    let (tx, rx) = mpsc::channel(1);
+    d.changes = Some(rx);
+    let before = d.run.ledger.clone();
+    let mut cycles = 0;
+    timeout(
+        Duration::from_secs(2),
+        d.operate(async |driver| {
+            cycles += 1;
+            if cycles == 1 {
+                tx.try_send(()).unwrap();
+                assert!(tx.try_send(()).is_err());
+            } else {
+                assert!(!driver.account_changed());
+                driver.detaching = true;
+            }
+            Ok(Duration::from_secs(8))
+        }),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(cycles, 2);
+    assert_eq!(before, d.run.ledger);
+}
+
+#[tokio::test]
+async fn account_notification_does_not_override_backoff_or_disable_timer_fallback() {
+    for offline in [false, true] {
+        let (_dir, mut d, _, _) = test_driver();
+        let (_market, ticks) = mpsc::channel(1);
+        d.ticks = ticks;
+        let (tx, rx) = mpsc::channel(1);
+        d.changes = Some(rx);
+        let mut sender = Some(tx);
+        let mut cycles = 0;
+        let started = Instant::now();
+        timeout(
+            Duration::from_secs(2),
+            d.operate(async |driver| {
+                cycles += 1;
+                if cycles == 1 {
+                    if offline {
+                        sender.take();
+                    } else {
+                        sender.as_ref().unwrap().try_send(()).unwrap();
+                    }
+                } else {
+                    assert!(started.elapsed() >= Duration::from_millis(75));
+                    assert!(!driver.account_changed());
+                    driver.detaching = true;
+                }
+                Ok(Duration::from_millis(80))
+            }),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(cycles, 2);
+    }
+}
+
+#[test]
+fn restart_rebuilds_open_order_index_without_releasing_reservations() {
+    let (_dir, mut d, _, snap) = test_driver();
+    let ids = d
+        .run
+        .ledger
+        .active()
+        .map(|o| (o.id.clone(), o.oid.unwrap(), o.side))
+        .collect::<Vec<_>>();
+    let before = d.run.ledger.available(&snap.account).unwrap();
+    d.save("audit").unwrap();
+    let bytes = d.db.latest().unwrap().unwrap().state;
+    let mut resumed: Session = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(resumed.ledger, d.run.ledger);
+    resumed.recover_preparation().unwrap();
+    assert_eq!(resumed.ledger.active().count(), ids.len());
+    assert_eq!(resumed.ledger.available(&snap.account).unwrap(), before);
+    for (id, oid, side) in ids {
+        assert_eq!(resumed.ledger.order_by_oid(oid), d.run.ledger.order(&id));
+        assert_eq!(resumed.withdrawals.contains(&id), side == Side::Buy);
+    }
+    assert!(resumed.queue.is_empty());
+}
+
+#[test]
+fn unknown_receipt_survives_restart_empty_book_and_exhausted_probes() {
+    let (_dir, mut d, binding, mut snap) = test_driver();
+    let m = mainnet_fixture();
+    let now = d.run.last_sync;
+    for order in d.run.ledger.active().cloned().collect::<Vec<_>>() {
+        d.run
+            .ledger
+            .terminal(&order.id, order.oid.unwrap(), order.filled)
+            .unwrap();
+    }
+    snap.account = d.run.ledger.simulated_account();
+    let empty = evidence(&d);
+    let (id, action) = d
+        .run
+        .place(&m, &d.model, &snap, d.book.unwrap())
+        .unwrap()
+        .unwrap();
+    let pending = d.run.reserve(id.clone(), action, now, now + 5000).unwrap();
+    d.run.outcome(&pending, Outcome::Unknown).unwrap();
+    d.save("receipt").unwrap();
+    let mut resumed: Session =
+        serde_json::from_slice(&d.db.latest().unwrap().unwrap().state).unwrap();
+    resumed.recover_preparation().unwrap();
+    let reserved = resumed.ledger.available(&snap.account).unwrap();
+    assert!(reserved.locked_cash > dec!(0) || reserved.locked_hype > dec!(0));
+    for attempt in 1..=7 {
+        let at = now + attempt * 600_000;
+        assert!(resumed.probe(at).unwrap());
+        assert!(resumed.audit(&m, &empty).is_err());
+        assert!(resumed.confirm(&snap, at).is_err());
+        assert_eq!(resumed.ledger.order(&id).unwrap().phase, Phase::Unknown);
+        assert_eq!(resumed.ledger.available(&snap.account).unwrap(), reserved);
+        assert!(resumed.backoff.contains_key(&id));
+        assert_ne!(resumed.access(&binding, at, true), Access::Trading);
+    }
+    assert_eq!(resumed.alarm.as_deref(), Some("unknown_order_exhausted"));
 }
