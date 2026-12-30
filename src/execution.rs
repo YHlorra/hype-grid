@@ -16,6 +16,7 @@ use rust_decimal::Decimal as D;
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
 
+const SUBMISSION_TTL_MS: i64 = 9_000;
 const MAX_SIGNAL_DELAY_MS: i64 = 5_000;
 
 #[derive(Serialize)]
@@ -45,6 +46,13 @@ pub struct Session {
     pub withdrawals: Vec<String>,
     pub backoff: std::collections::BTreeMap<String, Backoff>,
     pub cancel_deadlines: std::collections::BTreeMap<String, i64>,
+    // One placement at a time. Cancel requests have their own independent deadlines.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub placement_expiry: Option<(String, i64)>,
+    #[serde(default)]
+    pub last_absence_ms: i64,
+    #[serde(default)]
+    pub placement_blocked_until: i64,
     pub last_rebuild: i64,
     /// This action cannot yet have reached the transport. Cleared and committed
     /// immediately before the first HTTP poll. Never store signed bytes.
@@ -69,6 +77,9 @@ impl Session {
             withdrawals: Vec::new(),
             backoff: Default::default(),
             cancel_deadlines: Default::default(),
+            placement_expiry: None,
+            last_absence_ms: 0,
+            placement_blocked_until: 0,
             last_rebuild: 0,
             preparing: None,
             history: vec![],
@@ -96,6 +107,7 @@ impl Session {
             _ => return Err(Risk::Conflict),
         }
         self.backoff.remove(&id);
+        self.clear_placement(&id);
         self.cancel_deadlines.remove(&id);
         self.queue_risk(false);
         self.authority.reconnect();
@@ -214,6 +226,43 @@ impl Session {
         }
         Ok(before != self.circuit.active || readout.trigger.is_some())
     }
+    fn clear_placement(&mut self, id: &str) {
+        if self
+            .placement_expiry
+            .as_ref()
+            .is_some_and(|(key, _)| key == id)
+        {
+            self.placement_expiry = None;
+        }
+    }
+
+    /// The previous format persisted only the monotonically increasing reservation
+    /// clock. Its latest value plus the enforced TTL bounds every earlier submission.
+    pub fn expired_placement(&self, low: i64) -> Option<&Order> {
+        let mut unknown = self.ledger.active().filter(|o| o.phase == Phase::Unknown);
+        let order = unknown.next()?;
+        let last = self.nonce.last_reservation();
+        if unknown.next().is_some()
+            || self.preparing.is_some()
+            || self.last_sync <= 0
+            || !order.unacknowledged()
+            || !self.backoff.contains_key(&order.id)
+            || self.cancel_deadlines.contains_key(&order.id)
+            || last < order.created
+        {
+            return None;
+        }
+        let bound = last.checked_add(SUBMISSION_TTL_MS)?;
+        let deadline = match &self.placement_expiry {
+            Some((id, until)) if id == &order.id && *until > order.created && *until <= bound => {
+                *until
+            }
+            Some(_) => return None,
+            None => bound,
+        };
+        (low > deadline.checked_add(30_000)?).then_some(order)
+    }
+
     pub fn probe(&mut self, now: i64) -> Result<bool, Risk> {
         let mut due = self.backoff.is_empty();
         for b in self.backoff.values_mut() {
@@ -344,6 +393,7 @@ impl Session {
             self.alarm = None;
         }
         self.backoff.clear();
+        self.placement_expiry = None;
         self.cancel_deadlines.clear();
         self.authority.reconciled();
         Ok(())
@@ -457,6 +507,7 @@ impl Session {
                 }
             }
         }
+        self.clear_placement(&p.id);
         self.backoff.remove(&p.id);
         self.cancel_deadlines.remove(&p.id);
         self.authority.reconnect();
@@ -584,7 +635,7 @@ impl Session {
         if self.backoff.contains_key(&id) {
             return Err(Risk::Uncertain);
         }
-        let deadline = until.min(now.saturating_add(9000));
+        let deadline = until.min(now.saturating_add(SUBMISSION_TTL_MS));
         if deadline <= now {
             return Err(Risk::Stale);
         }
@@ -593,6 +644,8 @@ impl Session {
             .insert(id.clone(), Backoff::unknown(now).map_err(|_| Risk::Stale)?);
         if matches!(action, Action::Cancel(_)) {
             self.cancel_deadlines.insert(id.clone(), deadline);
+        } else {
+            self.placement_expiry = Some((id.clone(), deadline));
         }
         Ok(Pending {
             action,
@@ -643,6 +696,7 @@ impl Session {
                 return Ok(());
             }
         }
+        self.clear_placement(&p.id);
         self.backoff.remove(&p.id);
         if !matches!(p.action, Action::Cancel(_)) {
             self.cancel_deadlines.remove(&p.id);

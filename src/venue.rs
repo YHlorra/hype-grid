@@ -20,6 +20,7 @@ use std::{
 mod account;
 mod exchange;
 mod fills;
+mod recovery;
 pub use account::{AccountClient, Fees, OpenOrder, OrderId, OrderState, OrderStatus, Snapshot};
 pub use exchange::Outcome;
 pub use fills::parse_fill;
@@ -40,6 +41,8 @@ pub enum VenueError {
     Account,
     #[error("unknown or mismatched order")]
     UnknownOrder,
+    #[error("exchange explicitly reports missing order")]
+    MissingOrder,
     #[error("incomplete history or lost fill anchor")]
     Gap,
     #[error("unexpected taker execution for a maker order")]
@@ -303,7 +306,7 @@ impl Venue {
         let (weight, ceiling) = match req["type"].as_str() {
             Some("orderStatus" | "spotClearinghouseState") => (2, 1180),
             Some("exchangeStatus" | "l2Book") => (2, 1000),
-            Some("userFillsByTime") => (120, 1150),
+            Some("userFillsByTime" | "userFills" | "historicalOrders") => (120, 1150),
             Some("candleSnapshot") => (29, 1000),
             _ => (20, 1000),
         };
@@ -313,7 +316,10 @@ impl Venue {
             .await?;
         let reply: Value = serde_json::from_slice(&bytes).map_err(|_| Data)?;
         // Failed/cancelled requests retain the worst-case reservation.
-        if req["type"] == "userFillsByTime" {
+        if matches!(
+            req["type"].as_str(),
+            Some("userFillsByTime" | "userFills" | "historicalOrders")
+        ) {
             let n = reply
                 .as_array()
                 .filter(|rows| rows.len() <= 2000)

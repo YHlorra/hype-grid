@@ -287,6 +287,10 @@ pub struct Nonce {
 }
 
 impl Nonce {
+    pub(crate) fn last_reservation(&self) -> i64 {
+        self.last_ms
+    }
+
     pub fn reserve(&mut self, now_ms: i64) -> Result<u64, AuthorityError> {
         if now_ms < self.last_ms || now_ms < 0 {
             return Err(AuthorityError::Clock);

@@ -141,8 +141,17 @@ impl AccountClient<'_> {
             return Outcome::NotSent;
         }
         match self.venue.post("/exchange", signed).await {
-            Ok(bytes) => parse_outcome(&body.action, &bytes),
-            Err(_) => Outcome::Unknown,
+            Ok(bytes) => {
+                let outcome = parse_outcome(&body.action, &bytes);
+                if outcome == Outcome::Unknown {
+                    eprintln!("exchange receipt unrecognized; verifying order identity");
+                }
+                outcome
+            }
+            Err(reason) => {
+                eprintln!("exchange submission uncertain: {reason}");
+                Outcome::Unknown
+            }
         }
     }
 }

@@ -76,8 +76,19 @@ impl Driver {
                 }
             }
         }
-        if !self.run.probe(now)? {
+        // A restored expired placement gets an immediate read-only audit once
+        // market sync has finished. Never retry the original exchange write.
+        let expired = self.run.expired_placement(clock.bounds_ms()?.0).is_some();
+        let recovery_due = expired
+            && self.synced
+            && self
+                .recovery_probe
+                .is_none_or(|t| t.elapsed() >= Duration::from_secs(60));
+        if !self.run.probe(now)? && !recovery_due {
             return Ok(());
+        }
+        if expired && self.synced {
+            self.recovery_probe = Some(Instant::now());
         }
         if !self.run.backoff.is_empty() {
             self.save("probe")?;
@@ -99,6 +110,15 @@ impl Driver {
         };
         let proof = match proof {
             Ok(Ok(proof)) => proof,
+            Ok(Err(err))
+                if err.downcast_ref::<hype_grid::venue::VenueError>()
+                    == Some(&hype_grid::venue::VenueError::MissingOrder) =>
+            {
+                if expired && self.synced && self.revision == revision {
+                    return self.verify_absence(env, clock, revision).await;
+                }
+                return self.inhibit("order_evidence_missing", true);
+            }
             Ok(Err(err))
                 if err.downcast_ref::<hype_grid::venue::VenueError>()
                     == Some(&hype_grid::venue::VenueError::UnknownOrder) =>
@@ -125,6 +145,10 @@ impl Driver {
             return self.save("unverified");
         }
         self.verified = Some(snap.account.clone());
+        if recovery_due {
+            self.wake = true;
+            return self.save("order_recovered");
+        }
         let now = clock.bounds_ms()?.1;
         let access = self.run.access(b, now, self.fresh(now));
         self.run.queue_risk(matches!(access, Access::CancelOnly(_)));
@@ -153,6 +177,10 @@ impl Driver {
             && proof.capacity > 0
             && now + 1 < until - terms.cleanup_ms
         {
+            if now < self.run.placement_blocked_until {
+                self.run.alarm = Some("placement_cooldown".into());
+                return self.save("audit");
+            }
             if self.account_changed() {
                 self.verified = None;
                 self.run.authority.reconnect();
@@ -468,6 +496,7 @@ pub(crate) async fn launch(mut args: impl Iterator<Item = String>, hosted: bool)
         external: None,
         stopping: None,
         wake: false,
+        recovery_probe: None,
     };
     driver.save("start")?;
     if hosted {

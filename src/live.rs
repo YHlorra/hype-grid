@@ -2,6 +2,7 @@
 mod audit;
 mod changes;
 mod config;
+mod recovery;
 mod runner;
 #[cfg(test)]
 mod tests;
@@ -73,6 +74,7 @@ struct Driver {
     external: Option<(rust_decimal::Decimal, rust_decimal::Decimal)>,
     stopping: Option<Instant>,
     wake: bool,
+    recovery_probe: Option<Instant>,
 }
 impl Driver {
     fn begin_detach(&mut self) {

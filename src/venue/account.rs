@@ -75,7 +75,7 @@ impl Venue {
     }
 }
 impl AccountClient<'_> {
-    async fn query(&self, kind: &str) -> Result<Value> {
+    pub(super) async fn query(&self, kind: &str) -> Result<Value> {
         self.venue.info(json!({"type":kind,"user":self.user})).await
     }
     /// Conservative headroom for new orders. Cancellations have a separate allowance.
@@ -127,6 +127,9 @@ impl AccountClient<'_> {
             .venue
             .info(json!({"type":"orderStatus","user":self.user,"oid":oid}))
             .await?;
+        if v == json!({"status":"unknownOid"}) {
+            return Err(VenueError::MissingOrder);
+        }
         parse_status(self.market, key, &v)
     }
 }

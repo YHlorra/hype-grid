@@ -2,7 +2,7 @@ use super::*;
 use futures_util::{StreamExt, TryStreamExt, stream};
 use hype_grid::{
     reconcile::{Evidence, reconcile},
-    venue::{OrderId, OrderStatus, VenueError},
+    venue::{OrderStatus, VenueError},
 };
 
 pub(super) struct Proof {
@@ -38,9 +38,9 @@ pub(super) async fn collect(
     deadlines: std::collections::BTreeMap<String, i64>,
 ) -> Result<Proof> {
     let observed = clock.bounds_ms()?.0;
-    let ids = ledger.active().map(|o| o.id.clone()).collect::<Vec<_>>();
-    let statuses: Vec<_> = stream::iter(ids)
-        .map(|id| async move { client.order_status(OrderId::Cloid(&id)).await })
+    let orders = ledger.active().collect::<Vec<_>>();
+    let statuses: Vec<_> = stream::iter(orders)
+        .map(|order| client.resolve_order(order))
         .buffer_unordered(4)
         .try_collect()
         .await?;

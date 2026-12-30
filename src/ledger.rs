@@ -151,6 +151,15 @@ pub struct Order {
     terminal: Option<D>,
 }
 impl Order {
+    /// Only an unacknowledged placement can expire without an exchange order.
+    pub fn unacknowledged(&self) -> bool {
+        self.phase == Phase::Unknown
+            && self.oid.is_none()
+            && self.terminal.is_none()
+            && self.filled == ZERO
+            && self.created > 0
+    }
+
     fn close(&mut self) {
         self.phase = Phase::Closed;
         self.support = false;

@@ -6,6 +6,8 @@ Run a HYPE/USDC spot grid on Hyperliquid and replay its decisions locally. Click
 
 **Start offline.** The demo uses synthetic prices and simulated orders. You don't need a wallet or API key. Live trading is experimental and has not passed production acceptance. Keep real funds out of this build.
 
+**0.3.1 repairs lost acknowledgements.** Exchange orders, fills and balances determine execution. Local records track ownership and cost. The engine looks up the exchange record first. An expired placement without an exchange ID requires two independent checks before a reservation can be released. Preserve your ledger on upgrade. Never resubmit an unresolved request. See [recovery rules](docs/operations.md#未决新单恢复).
+
 **Version 0.2.0** rebuilds order and fill indexes from existing checkpoints. Account notifications can wake reconciliation early. New orders still require fresh exchange data after signing. The optional signer preloads libraries in a one-shot process. See [operation and upgrade notes](docs/operations.md) and [offline checks](docs/run-log.md).
 
 ![HYPE Grid at decision 48 with the crash guard active and four sell orders open](docs/screens/terminal.png)

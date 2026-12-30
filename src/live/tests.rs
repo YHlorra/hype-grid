@@ -83,6 +83,7 @@ fn test_driver() -> (Fixture, Driver, Binding, Snapshot) {
         verified: Some(snap.account.clone()),
         revision: 0,
         wake: false,
+        recovery_probe: None,
         external: None,
         stopping: None,
     };
@@ -877,4 +878,90 @@ fn unknown_receipt_survives_restart_empty_book_and_exhausted_probes() {
         assert_ne!(resumed.access(&binding, at, true), Access::Trading);
     }
     assert_eq!(resumed.alarm.as_deref(), Some("unknown_order_exhausted"));
+}
+
+#[test]
+fn absence_requires_expiry_two_matching_reads_and_new_audit_even_after_restart() {
+    use super::recovery::{Observation, settle};
+    let (_dir, mut d, binding, mut snap) = test_driver();
+    let m = mainnet_fixture();
+    let now = d.run.last_sync;
+    for order in d.run.ledger.active().cloned().collect::<Vec<_>>() {
+        d.run
+            .ledger
+            .terminal(&order.id, order.oid.unwrap(), order.filled)
+            .unwrap();
+    }
+    snap.account = d.run.ledger.simulated_account();
+    let (id, action) = d
+        .run
+        .place(&m, &d.model, &snap, d.book.unwrap())
+        .unwrap()
+        .unwrap();
+    let p = d.run.reserve(id.clone(), action, now, now + 5000).unwrap();
+    d.run.outcome(&p, Outcome::Unknown).unwrap();
+    d.run.queue_risk(true);
+    assert!(d.run.expired_placement(now + 35000).is_none());
+    let order = d.run.expired_placement(now + 35001).unwrap().clone();
+    let mut legacy = serde_json::to_value(&d.run).unwrap();
+    for field in [
+        "placement_expiry",
+        "last_absence_ms",
+        "placement_blocked_until",
+    ] {
+        legacy.as_object_mut().unwrap().remove(field);
+    }
+    let mut run: Session = serde_json::from_value(legacy).unwrap();
+    run.recover_preparation().unwrap();
+    assert!(run.expired_placement(now + 39000).is_none());
+    assert_eq!(run.expired_placement(now + 39001), Some(&order));
+    let sample = |ms| Observation {
+        at: now + ms,
+        account: snap.account.clone(),
+    };
+    let reserved = run.ledger.clone();
+    assert!(!settle(&mut run, &order, sample(39000), sample(45000)).unwrap());
+    assert!(!settle(&mut run, &order, sample(40000), sample(44999)).unwrap());
+    let mut held = sample(45000);
+    held.account.free_hype -= dec!(0.01);
+    assert!(!settle(&mut run, &order, sample(40000), held).unwrap());
+    let shifted = |ms| {
+        let mut s = sample(ms);
+        s.account.total_cash += dec!(1);
+        s.account.free_cash += dec!(1);
+        s
+    };
+    assert!(!settle(&mut run, &order, shifted(40000), shifted(45000)).unwrap());
+    run.preparing = Some(id.clone());
+    assert!(!settle(&mut run, &order, sample(40000), sample(45000)).unwrap());
+    run.preparing = None;
+    assert_eq!(run.ledger, reserved);
+    assert!(run.withdrawals.contains(&id));
+    assert!(settle(&mut run, &order, sample(40000), sample(45000)).unwrap());
+    assert!(!settle(&mut run, &order, sample(40000), sample(45000)).unwrap());
+    assert!(run.backoff.is_empty() && run.withdrawals.is_empty() && run.queue.is_empty());
+    assert_eq!(run.ledger.order(&id).unwrap().phase, Phase::Closed);
+    assert_eq!(run.ledger.order(&id).unwrap().oid, None);
+    assert_eq!(run.ledger.lots(), reserved.lots());
+    assert_eq!(run.ledger.cash(), reserved.cash());
+    assert_ne!(run.access(&binding, now + 45000, true), Access::Trading);
+    d.run = run;
+    d.save("expired_unobserved").unwrap();
+    let mut run: Session = serde_json::from_slice(&d.db.latest().unwrap().unwrap().state).unwrap();
+    run.recover_preparation().unwrap();
+    run.confirm(&snap, now + 45001).unwrap();
+    assert_eq!(run.access(&binding, now + 45002, true), Access::Trading);
+    let (new_id, action) = run
+        .place(&m, &d.model, &snap, d.book.unwrap())
+        .unwrap()
+        .unwrap();
+    assert_ne!(new_id, id);
+    let next = run
+        .reserve(new_id.clone(), action, now + 45003, now + 50000)
+        .unwrap();
+    assert!(next.nonce > p.nonce);
+    run.outcome(&next, Outcome::Unknown).unwrap();
+    let second = run.ledger.order(&new_id).unwrap().clone();
+    assert!(settle(&mut run, &second, sample(90000), sample(95000)).unwrap());
+    assert!(run.placement_blocked_until > now + 95000);
 }
