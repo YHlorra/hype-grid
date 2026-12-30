@@ -1,7 +1,7 @@
 name: Check
 on:
   push:
-    tags-ignore: ['v*']
+    branches: ['**']
   pull_request:
 permissions:
   contents: read
