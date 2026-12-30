@@ -98,6 +98,8 @@ def main():
         snap = json.loads(output)
         assert snap['seq'] == 144 and snap['mode'] == 'simulation' and snap['fills']
         print('extracted demo', snap['seq'], len(snap['fills']))
+        subprocess.run([sys.executable, '-B', 'examples/workbench/hosted.py', folder / 'hype-grid.exe'],
+                       cwd=folder, check=True, timeout=45)
     (OUT / 'SHA256SUMS.txt').write_text(''.join(f'{digest(z.read_bytes())}  {z.name}\n' for z in (source, windows)),
                                         encoding='utf-8', newline='\n')
 

@@ -1,5 +1,26 @@
 # 接入 HYPE Grid
 
+## hosted
+
+工作台启动时只拉起一个子进程，页面切换和刷新共用这个进程。页面可以用任意技术栈。网格参数、报价、核账和风险判断统一由 Rust 处理。独立模式可选用文末的内嵌图表，寄宿模式下 `/`、`/embed` 和网页资源均返回 404。
+
+| 直接传给可执行文件的参数 | 预期 mode | 数据来源 |
+|---|---|---|
+| `hosted demo --data DIR` | `simulation` | 本地生成，无需账户 |
+| `hosted replay FILE --data DIR` | `simulation` | 本机闭合 K 线文件 |
+| `hosted paper --data DIR` | `paper` | 公开行情，模拟订单 |
+| `hosted live restart CONFIG` | `live` | 仅限已有有效续跑授权的账户，会执行真实策略 |
+
+1. 参考[可运行的 Python 父进程](../examples/workbench/hosted.py)。直接启动二进制，使用独立的 stdin 和 stdout 管道，stderr 单独消费。模拟默认自动选端口，可用 `--port` 指定。保持 stdin 打开，避免其他子进程继承写端。不要传 `--once`。
+2. 对启动设置超时。读取 stdout 首行，示例见下。校验协议、子 PID、`mode`、`auth`、`ui`、`api`、正序号和严格的 `http://127.0.0.1:端口`。遇到 EOF、超时、模式不符、无效地址或子进程退出，标记离线，关闭管道并等待回收。禁止静默切换到其他账户或模拟。
+3. 通过工作台后端提供同源只读代理，只转发下列 GET 请求，禁用重定向。先读快照并复核模式，然后订阅 SSE，重连后重新取快照。`ready` 只表示监听就绪，实盘仍须检查账户核实状态、告警、未决订单和行情时间。
+4. 实盘的 `auth` 必须为 `true`。按[运行指南](operations.md)从受保护的本机发现文件核对 PID、地址并配置 Basic 认证。凭据仅由宿主后端读取。首次授权和变更授权仅在终端完成。管道不会执行交易指令。
+5. 工作台退出时关闭 stdin，等待后端退出并释放锁。实盘允许在途写入收尾，已有订单、占用、未决状态和授权会保留。需要撤单时应使用独立的授权操作流程。
+
+```json
+{"event":"ready","protocol":1,"version":"0.3.0","pid":1234,"mode":"simulation","origin":"http://127.0.0.1:50178","api":"/v1/","ui":false,"auth":false,"seq":48}
+```
+
 ## 应用和 Agent 只读客户端
 
 内置页面可选，JSON 和 SSE 接口不依赖 CRT、Node.js 或前端构建。先运行离线模拟，按输出地址中的端口接入。

@@ -453,12 +453,14 @@ fn assets(router: Router) -> Router {
 fn assets(router: Router) -> Router {
     router.route("/",get(|| async {"HYPE Grid API · GET /v1/snapshot · GET /v1/events · build with --features ui for the terminal"}))
 }
-pub(super) fn routes(api: Router, host: String, auth: Option<[u8; 32]>) -> Router {
+pub(super) fn routes(api: Router, host: String, auth: Option<[u8; 32]>, hosted: bool) -> Router {
     let api = api.route(
         "/licenses",
         get(|| async { include_str!("../THIRD_PARTY_NOTICES.txt") }),
     );
-    assets(api).layer(middleware::from_fn_with_state((host, auth), local))
+    // Never install terminal routes in a workbench, even in a full UI build.
+    let router = if hosted { api } else { assets(api) };
+    router.layer(middleware::from_fn_with_state((host, auth), local))
 }
 
 pub(super) async fn local(
@@ -543,17 +545,21 @@ pub(super) async fn serve(
         .merge(candle_routes(
             stream.as_ref().map(|_| (Network::Mainnet, "@107".into())),
         )?);
-    let app = routes(api, host.clone(), None);
-    println!(
-        "HYPE Grid | {} | http://{host}/ | seq={} | ready_ms={:.2}",
-        if stream.is_some() {
-            "paper"
-        } else {
-            "simulation"
-        },
-        run.seq,
-        start.elapsed().as_secs_f64() * 1000.
-    );
+    let app = routes(api, host.clone(), None, opt.hosted);
+    let mode = if stream.is_some() {
+        "paper"
+    } else {
+        "simulation"
+    };
+    if opt.hosted {
+        crate::announce(&host, mode, run.seq)?;
+    } else {
+        println!(
+            "HYPE Grid | {mode} | http://{host}/ | seq={} | ready_ms={:.2}",
+            run.seq,
+            start.elapsed().as_secs_f64() * 1000.
+        );
+    }
     let runner = async move {
         if let Some(stream) = stream {
             return stream.follow(run, tx).await;
@@ -616,7 +622,7 @@ mod tests {
         for prefix in ["", "/proxy/hype-grid/ui"] {
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
             let host = listener.local_addr().unwrap().to_string();
-            let app = routes(Router::new(), host.clone(), None);
+            let app = routes(Router::new(), host.clone(), None, false);
             let app = if prefix.is_empty() {
                 app
             } else {

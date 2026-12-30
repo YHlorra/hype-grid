@@ -10,6 +10,24 @@ Run a HYPE/USDC spot grid on Hyperliquid and replay its decisions locally. Click
 
 ![HYPE Grid at decision 48 with the crash guard active and four sell orders open](docs/screens/terminal.png)
 
+## Choose how to run v0.3.0
+
+| Mode | Windows command | What opens |
+|---|---|---|
+| Standalone | `.\hype-grid.exe demo --port 0` | Open the printed URL for the bundled React dashboard |
+| Hosted | `.\hype-grid.exe hosted demo --data workbench-data` | Your workbench renders its own UI. Only the loopback API starts |
+
+Both use the same Rust strategy, account checks, signer and ledger. Use the same data directory to resume a session after the previous owner exits. Keep secrets and runtime files local.
+
+**Try a complete workbench launch.** In the extracted Windows folder run `python examples/workbench/hosted.py .\hype-grid.exe`. This [Python example](examples/workbench/hosted.py) uses a temporary offline ledger, reads an event, a snapshot and history, then closes the child. To build only the backend from source on Linux or macOS, use Rust and a C compiler. You can omit `web/` and Node entirely.
+
+```sh
+cargo build --locked --release
+python examples/workbench/hosted.py target/release/hype-grid
+```
+
+Have your app spawn the executable directly with `hosted demo`, `hosted replay FILE` or `hosted paper`. Keep stdin open. Read one JSON line on stdout, check `event=ready`, `protocol=1`, child PID, mode and loopback origin. Proxy `GET /v1/snapshot` and `GET /v1/events` through your app. Re-read on reconnect. Close stdin and wait on exit. No dashboard or iframe is served. See the [host contract](docs/api.md#hosted) for authentication and failure handling. Live restart requires prior interactive authorization. Disconnecting does not cancel resting orders.
+
 ## Run the demo
 
 **Windows x64.** Look for `hype-grid-windows-x64.zip` and `SHA256SUMS.txt` on the [Releases page](https://github.com/YHlorra/hype-grid/releases). Check the ZIP's SHA-256 against the matching line, extract it into a writable folder and run `hype-grid.exe`. GitHub's **Download ZIP** contains source code.

@@ -104,6 +104,7 @@ impl Drop for PasswordFile {
 }
 
 struct DiscoveryFile {
+    host: String,
     path: PathBuf,
     contents: Vec<u8>,
 }
@@ -124,7 +125,11 @@ impl DiscoveryFile {
         )?;
         let path = root.join("monitor.json");
         fs::rename(&temporary.0, &path)?;
-        Ok(Self { path, contents })
+        Ok(Self {
+            path,
+            contents,
+            host: host.to_owned(),
+        })
     }
 }
 
@@ -150,6 +155,9 @@ fn credentials(root: &Path) -> Result<(PasswordFile, [u8; 32])> {
 }
 
 impl Monitor {
+    pub fn host(&self) -> &str {
+        &self._discovery.host
+    }
     pub fn committed(&self, seq: u64) {
         self.tx.send_replace(seq);
     }
@@ -199,6 +207,7 @@ impl Archive {
             "clock_unavailable" => "交易所时钟不可用",
             "venue_unavailable" => "交易所暂不可用",
             "account_evidence_missing" => "账户核账证据不完整",
+            "order_evidence_missing" => "订单归属或终态未核实，等待交易所确认",
             "fill_conflict" => "成交记录冲突",
             "account_not_balanced" => "账户与账本未核平",
             "not_sent_signer_or_recheck" => "发送前检查未通过",
@@ -496,6 +505,7 @@ pub async fn start(
     path: &Path,
     scope: &str,
     silent: bool,
+    hosted: bool,
     network: Network,
     coin: String,
 ) -> Result<Monitor> {
@@ -521,7 +531,7 @@ pub async fn start(
         .route("/v1/events", get(events))
         .with_state(rx)
         .merge(server::candle_routes(Some((network, coin)))?);
-    let app = server::routes(api, host.clone(), Some(digest));
+    let app = server::routes(api, host.clone(), Some(digest), hosted);
     let (stop, shutdown) = oneshot::channel();
     if !silent {
         writeln!(
@@ -615,7 +625,7 @@ mod tests {
         let api = Router::new()
             .route("/v1/snapshot", get(snapshot_response))
             .with_state(rx);
-        let app = server::routes(api, host.clone(), None);
+        let app = server::routes(api, host.clone(), None, false);
         let task = tokio::spawn(async move { axum::serve(listener, app).await });
         let client = reqwest::Client::builder().no_proxy().build().unwrap();
         for (label, suffix) in [("latest", ""), ("historical", "?seq=200")] {
@@ -828,9 +838,17 @@ mod tests {
                 &bytes,
             )
             .unwrap();
-        let monitor = start(0, &path, "test", true, Network::Mainnet, "@107".into())
-            .await
-            .unwrap();
+        let monitor = start(
+            0,
+            &path,
+            "test",
+            true,
+            true,
+            Network::Mainnet,
+            "@107".into(),
+        )
+        .await
+        .unwrap();
         monitor.committed(1);
         let discovery = root.join("monitor.json");
         let info: Value = serde_json::from_slice(&fs::read(&discovery).unwrap()).unwrap();
@@ -860,6 +878,20 @@ mod tests {
         let snapshot: Value = response.json().await.unwrap();
         assert_eq!(snapshot["seq"], 1);
         assert_eq!(snapshot["mode"], "live");
+        assert_eq!(monitor.host(), info["host"].as_str().unwrap());
+        for page in ["/", "/embed", "/assets/app.js", "/assets/app.css"] {
+            let url = format!("http://{}{page}", monitor.host());
+            assert_eq!(
+                client
+                    .get(url)
+                    .basic_auth("grid", Some(&password))
+                    .send()
+                    .await
+                    .unwrap()
+                    .status(),
+                StatusCode::NOT_FOUND
+            );
+        }
         let candles = format!(
             "http://{}/v1/candles?interval=5m",
             info["host"].as_str().unwrap()

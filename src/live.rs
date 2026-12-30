@@ -20,7 +20,7 @@ use hype_grid::{
     store::Store,
     venue::{AccountClient, Clock, OrderId, OrderState, Outcome, Snapshot, Venue, book_time_valid},
 };
-pub(crate) use runner::launch;
+pub(crate) use runner::{detach_on_eof, launch};
 use serde_json::json;
 use std::{
     future::Future,
@@ -273,7 +273,12 @@ impl Driver {
             }
             tokio::select! {biased;
                 _=wait_for_detach(&mut self.detach)=>self.begin_detach(),
-                signal=tokio::signal::ctrl_c()=>{signal?;self.control("stop")?;},
+                signal=tokio::signal::ctrl_c()=>{
+                    signal?;
+                    // Ctrl+C may be broadcast to the entire workbench process
+                    // group. A pipe-owned child must detach like stdin EOF.
+                    if self.detach.is_some() { self.begin_detach(); } else { self.control("stop")?; }
+                },
                 Some(cmd)=self.commands.recv()=>self.control(&cmd)?,
                 tick=self.ticks.recv()=>self.tick(tick.ok_or("market task stopped; check resting orders")?)?,
                 answer=&mut job=>{

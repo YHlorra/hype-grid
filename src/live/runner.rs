@@ -97,8 +97,15 @@ impl Driver {
         else {
             return Ok(());
         };
-        let Ok(Ok(proof)) = proof else {
-            return self.inhibit("account_evidence_missing", true);
+        let proof = match proof {
+            Ok(Ok(proof)) => proof,
+            Ok(Err(err))
+                if err.downcast_ref::<hype_grid::venue::VenueError>()
+                    == Some(&hype_grid::venue::VenueError::UnknownOrder) =>
+            {
+                return self.inhibit("order_evidence_missing", true);
+            }
+            _ => return self.inhibit("account_evidence_missing", true),
         };
         if revision != self.revision {
             return Ok(());
@@ -337,7 +344,7 @@ pub(super) fn parse_options(
     Ok((port, headless))
 }
 
-pub(super) fn detach_on_eof(mut input: impl io::Read + Send + 'static) -> oneshot::Receiver<()> {
+pub(crate) fn detach_on_eof(mut input: impl io::Read + Send + 'static) -> oneshot::Receiver<()> {
     let (tx, rx) = oneshot::channel();
     std::thread::spawn(move || {
         // The pipe only controls lifetime. Never decode or execute its contents.
@@ -348,12 +355,19 @@ pub(super) fn detach_on_eof(mut input: impl io::Read + Send + 'static) -> onesho
     rx
 }
 
-pub(crate) async fn launch(mut args: impl Iterator<Item = String>) -> Result<()> {
+pub(crate) async fn launch(mut args: impl Iterator<Item = String>, hosted: bool) -> Result<()> {
     let mode = args
         .next()
         .ok_or("live requires preview, approve or restart")?;
     let path = PathBuf::from(args.next().ok_or("missing local configuration")?);
-    let (port, headless) = parse_options(&mode, args)?;
+    let (port, headless) = if hosted {
+        if mode != "restart" || args.next().is_some() || io::stdin().is_terminal() {
+            return Err("hosted live requires restart CONFIG and a parent-owned stdin pipe".into());
+        }
+        (Some(0), true)
+    } else {
+        parse_options(&mode, args)?
+    };
     let cfg = Config::read(&path)?;
     let binding = cfg.binding()?;
     if mode == "preview" {
@@ -424,6 +438,7 @@ pub(crate) async fn launch(mut args: impl Iterator<Item = String>) -> Result<()>
                 &path_db,
                 &scope,
                 headless,
+                hosted,
                 cfg.network,
                 market.coin.clone(),
             )
@@ -455,6 +470,13 @@ pub(crate) async fn launch(mut args: impl Iterator<Item = String>) -> Result<()>
         wake: false,
     };
     driver.save("start")?;
+    if hosted {
+        let monitor = driver
+            .monitor
+            .as_ref()
+            .ok_or("hosted monitor unavailable")?;
+        crate::announce(monitor.host(), "live", driver.seq)?;
+    }
     eprintln!(
         "hype-grid {} live checkpoint restored: seq={seq}",
         env!("CARGO_PKG_VERSION")

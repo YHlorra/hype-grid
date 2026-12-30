@@ -10,6 +10,24 @@
 
 ![第 48 次决策触发急跌保护，网格只保留四档卖单](docs/screens/terminal.png)
 
+## 0.3.0 选择运行方式
+
+| 方式 | Windows 命令 | 如何查看 |
+|---|---|---|
+| 独立模式 | `.\hype-grid.exe demo --port 0` | 浏览器打开终端打印的地址，使用自带 React 页面 |
+| 寄宿模式 | `.\hype-grid.exe hosted demo --data workbench-data` | 工作台启动 Rust 子进程，通过本机只读接口绘制自己的页面 |
+
+两种方式共用 Rust 引擎、网格参数、核账、签名和账本。退出原进程后用相同数据目录和场景即可续跑。密钥和运行数据仅保存在本机。
+
+**试一次完整联动。** 在 Windows 解压目录运行 `python examples/workbench/hosted.py .\hype-grid.exe`。[示例工作台](examples/workbench/hosted.py)会创建临时模拟账本，启动后端，读取事件、快照和历史，随后关闭子进程。Linux 或 macOS 从源码只构建后端时只需 Rust 和 C 编译器，可移除 `web/`，无需 Node.js。
+
+```sh
+cargo build --locked --release
+python examples/workbench/hosted.py target/release/hype-grid
+```
+
+接入自己的工作台时，直接启动 `hosted demo`、`hosted replay FILE` 或 `hosted paper`。保持标准输入管道打开，读取标准输出的首行 JSON，检查进程身份与模式，再接入快照和 SSE。寄宿模式不提供内置页面。参见[启动协议和异常处理](docs/api.md#hosted)。实盘续跑须事先交互授权，工作台退出不会自动撤单。
+
 ## 启动模拟
 
 **Windows x64** 用户可在 [Releases](https://github.com/YHlorra/hype-grid/releases) 查找 `hype-grid-windows-x64.zip` 和 `SHA256SUMS.txt`。对照同名条目核验压缩包的 SHA-256 后，解压到可写目录，双击 `hype-grid.exe` 即可。GitHub 的 **Download ZIP** 提供源码。

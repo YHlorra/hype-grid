@@ -26,11 +26,27 @@ const MAX_INTERVAL_MS: u64 = 3_600_000;
 
 fn usage() -> String {
     format!(
-        "HYPE Grid • HYPE/USDC spot\n  hype-grid [demo | paper | replay <{BAR_INTERVAL}.json>] [--data DIR] [--port PORT] [--interval-ms MS] [--stress] [--once]\n  hype-grid inspect\n  hype-grid live preview CONFIG\n  hype-grid live approve CONFIG [--monitor PORT]\n  hype-grid live restart CONFIG [--monitor PORT] [--headless]\n\nLive requires explicit local authorization and an isolated agent. For demo and replay no wallet is required. Demo uses synthetic prices. Replay reads a local Hyperliquid candleSnapshot.\n--once finishes without starting the UI. paper and inspect use public market data only."
+        "HYPE Grid • HYPE/USDC spot\n  hype-grid [demo | paper | replay <{BAR_INTERVAL}.json>] [--data DIR] [--port PORT] [--interval-ms MS] [--stress] [--once]\n  hype-grid hosted [demo | paper | replay <{BAR_INTERVAL}.json>] [--data DIR] [--port PORT]\n  hype-grid hosted live restart CONFIG\n  hype-grid inspect\n  hype-grid live preview CONFIG\n  hype-grid live approve CONFIG [--monitor PORT]\n  hype-grid live restart CONFIG [--monitor PORT] [--headless]\n\nHosted serves only the read-only API, announces its endpoint as JSON and exits on stdin EOF.\nLive requires explicit local authorization and an isolated agent. For demo and replay no wallet is required. Demo uses synthetic prices. Replay reads a local Hyperliquid candleSnapshot.\n--once finishes without starting the UI. paper and inspect use public market data only."
     )
 }
 
+/// The process owner gets only a loopback endpoint and public metadata.
+/// A ready listener is not evidence of a verified account or fresh market.
+fn announce(host: &str, mode: &str, seq: u64) -> Result<()> {
+    use std::io::Write;
+    let mut stdout = std::io::stdout().lock();
+    let message = serde_json::json!({
+        "event":"ready","protocol":1,"version":env!("CARGO_PKG_VERSION"),
+        "pid":std::process::id(),"mode":mode,"origin":format!("http://{host}"),
+        "ui":false,"api":"/v1/","auth":mode=="live","seq":seq,
+    });
+    writeln!(stdout, "{message}")?;
+    stdout.flush()?;
+    Ok(())
+}
+
 struct Options {
+    hosted: bool,
     dir: PathBuf,
     port: u16,
     interval: Duration,
@@ -39,10 +55,11 @@ struct Options {
     scenario: Assumption,
 }
 impl Options {
-    fn parse(mut args: impl Iterator<Item = String>) -> Result<Self> {
+    fn parse(mut args: impl Iterator<Item = String>, hosted: bool) -> Result<Self> {
         let mut opt = Self {
             dir: PathBuf::from("runtime"),
-            port: 8787,
+            hosted,
+            port: if hosted { 0 } else { 8787 },
             interval: DEFAULT_INTERVAL,
             once: false,
             source: None,
@@ -55,6 +72,7 @@ impl Options {
                 "--port" => opt.port = args.next().ok_or("missing port")?.parse()?,
                 "--data" => opt.dir = args.next().ok_or("missing data directory")?.into(),
                 "--stress" => opt.scenario = Assumption::Stress,
+                "--once" if hosted => return Err("hosted does not support --once".into()),
                 "--once" => opt.once = true,
                 "--interval-ms" => {
                     let ms: u64 = args.next().ok_or("missing interval")?.parse()?;
@@ -229,6 +247,7 @@ fn frames(rows: Vec<(u64, Vec<u8>)>) -> Result<Vec<Frame>> {
 async fn main() -> Result<()> {
     let start = Instant::now();
     let mut args = env::args().skip(1).peekable();
+    let hosted = args.next_if(|a| a == "hosted").is_some();
     match args.peek().map(String::as_str) {
         Some("--help" | "-h") => {
             println!("{}", usage());
@@ -236,9 +255,9 @@ async fn main() -> Result<()> {
         }
         Some("live") => {
             args.next();
-            return live::launch(args).await;
+            return live::launch(args, hosted).await;
         }
-        Some("inspect") => {
+        Some("inspect") if !hosted => {
             use hype_grid::{market::Network, venue::Venue};
             let venue = Venue::new(Network::Mainnet)?;
             let market = venue.market().await?;
@@ -259,7 +278,22 @@ async fn main() -> Result<()> {
         _ => (),
     }
     let paper = args.next_if(|arg| arg == "paper").is_some();
-    let opt = Options::parse(args)?;
+    let opt = Options::parse(args, hosted)?;
+    if hosted {
+        // Do not leave an orphan on EOF, including while paper is waiting for
+        // its initial market snapshot. Live has its own in-flight write barrier.
+        let eof = live::detach_on_eof(std::io::stdin());
+        tokio::select! {
+            biased;
+            _ = eof => Ok(()),
+            result = run_simulation(opt,paper,start) => result,
+        }
+    } else {
+        run_simulation(opt, paper, start).await
+    }
+}
+
+async fn run_simulation(opt: Options, paper: bool, start: Instant) -> Result<()> {
     let (stream, bars) = if paper {
         if opt.source.is_some() || opt.interval != DEFAULT_INTERVAL {
             return Err(format!("paper uses public {BAR_INTERVAL} closes only").into());

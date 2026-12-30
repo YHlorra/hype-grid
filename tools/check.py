@@ -169,6 +169,7 @@ def main():
             run('cargo', 'run', '--offline', '--locked', '--no-default-features', '--example', example)
     run('cargo', 'build', '--locked', '--offline', '--features', 'ui', '-j', '2')
     smoke(ROOT / 'target' / 'debug' / EXE)
+    run(sys.executable, '-B', 'examples/workbench/hosted.py', ROOT / 'target' / 'debug' / EXE)
     if args.browser:
         run(sys.executable, '-B', 'tools/browser_test.py')
 
