@@ -1,8 +1,10 @@
 """Local quality gate. Uses locked caches, no account or exchange requests."""
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
 from decimal import Decimal
 import json
+import os
 from pathlib import Path
 import re
 import runpy
@@ -10,17 +12,62 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
+import time
 
 ROOT = Path(__file__).resolve().parents[1]
 EXE = 'hype-grid.exe' if sys.platform == 'win32' else 'hype-grid'
+_TIMING_LOCK = threading.Lock()
+_TIMINGS = []
 
 
-def run(*args):
-    print('+', *args, flush=True)
-    subprocess.run(args, cwd=ROOT, check=True, timeout=1200)
+def record(label, started):
+    elapsed = time.perf_counter() - started
+    with _TIMING_LOCK:
+        _TIMINGS.append((label, elapsed))
 
 
-def lint():
+def cargo_jobs(jobs):
+    return ['-j', str(jobs)] if jobs else []
+
+
+def run(*args, capture=False):
+    started = time.perf_counter()
+    label = ' '.join(str(a) for a in args)
+    if not capture:
+        print('+', label, flush=True)
+    try:
+        result = subprocess.run(
+            args, cwd=ROOT, check=True, timeout=1200,
+            capture_output=capture, text=capture, encoding='utf-8' if capture else None,
+        )
+        if capture:
+            print('+', label, flush=True)
+            if result.stdout:
+                print(result.stdout, end='', flush=True)
+            if result.stderr:
+                print(result.stderr, end='', file=sys.stderr, flush=True)
+    except subprocess.CalledProcessError as error:
+        if capture:
+            print('+', label, flush=True)
+            if error.stdout:
+                print(error.stdout, end='', flush=True)
+            if error.stderr:
+                print(error.stderr, end='', file=sys.stderr, flush=True)
+        raise
+    finally:
+        record(label, started)
+
+
+def timed(label, fn, *args, **kwargs):
+    started = time.perf_counter()
+    try:
+        return fn(*args, **kwargs)
+    finally:
+        record(label, started)
+
+
+def static_checks():
     from package import inspect_file, sources
     files = sources()
     for path in files.values():
@@ -41,14 +88,35 @@ def lint():
     deps = {line.split()[0] for line in tree.decode().splitlines()[1:]}
     extra = deps - {'rust_decimal', 'serde', 'serde_json', 'sha2', 'thiserror'}
     assert not extra, f'Keep application dependencies behind the app feature: {sorted(extra)}'
-    print(f'{len(files)} public files checked, core dependencies: {sorted(deps)}')
-    run('cargo', 'fmt', '--check')
-    run(shutil.which('npm') or 'npm', '--prefix', 'web', '--offline', 'run', 'build')
-    run('cargo', 'clippy', '--offline', '--locked', '--all-targets', '--features', 'ui', '-j', '2', '--', '-D', 'warnings')
+    print(f'{len(files)} public files checked, core dependencies: {sorted(deps)}', flush=True)
+    client_smoke()
+
+
+def phase1(include_bridge):
+    # Independent static checks, fmt, frontend build, license check and signer unit tests.
+    tasks = [
+        lambda: timed('static_checks + client_smoke', static_checks),
+        lambda: run('cargo', 'fmt', '--check', capture=True),
+        lambda: run(shutil.which('npm') or 'npm', '--prefix', 'web', '--offline', 'run', 'build', capture=True),
+    ]
     if sys.platform == 'win32':
-        run(sys.executable, '-B', 'tools/licenses.py', '--check')
+        tasks.append(lambda: run(sys.executable, '-B', 'tools/licenses.py', '--check', capture=True))
     else:
-        print('Windows package license comparison not run. Audit your target separately.')
+        print('Windows package license comparison not run. Audit your target separately.', flush=True)
+    if include_bridge:
+        tasks.append(lambda: run(sys.executable, '-I', '-B', '-S', 'signer/test_bridge.py', capture=True))
+    with ThreadPoolExecutor(max_workers=len(tasks)) as pool:
+        futures = [pool.submit(fn) for fn in tasks]
+        for future in futures:
+            future.result()
+
+
+def print_timings(total):
+    print('\n--- check.py timings ---', flush=True)
+    with _TIMING_LOCK:
+        for label, elapsed in _TIMINGS:
+            print(f'  {elapsed:6.2f}s  {label}', flush=True)
+    print(f'  {total:6.2f}s  WALL TOTAL', flush=True)
 
 
 def smoke(app):
@@ -147,31 +215,49 @@ def client_smoke():
     print('offline client: JSON adapter, explicit modes, request bounds and history ordering')
 
 
+def core_checks(reference):
+    run('cargo', 'run', '--offline', '--locked', '--no-default-features', '--example', 'core', capture=True)
+    if reference:
+        for example in ['parity', 'evaluate']:
+            run('cargo', 'run', '--offline', '--locked', '--no-default-features', '--example', example, capture=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--browser', action='store_true', help='run isolated Playwright tests')
     parser.add_argument('--reference', action='store_true', help='require local reference inputs')
     parser.add_argument('--lint', action='store_true', help='check source scope, core dependencies, frontend tests, build, fmt and Clippy only')
+    parser.add_argument('--jobs', type=int, default=int(os.environ['HYPE_GRID_JOBS']) if os.environ.get('HYPE_GRID_JOBS') else None,
+                        help='parallel jobs passed to cargo -j (default: Cargo auto)')
     args = parser.parse_args()
     if not __debug__:
         parser.error('Python assertions must be enabled')
     if args.lint and (args.reference or args.browser):
         parser.error('--lint cannot skip requested browser or reference tests')
-    lint()
-    client_smoke()
+    if args.jobs is not None and args.jobs < 1:
+        parser.error('--jobs must be positive')
+    started = time.perf_counter()
+    jobs = cargo_jobs(args.jobs)
+    phase1(include_bridge=not args.lint)
+    run('cargo', 'clippy', '--offline', '--locked', '--all-targets', '--features', 'ui', *jobs, '--', '-D', 'warnings')
     if args.lint:
+        print_timings(time.perf_counter() - started)
         return
-    run('cargo', 'test', '--locked', '--offline', '--features', 'ui', '--all-targets', '-j', '2')
-    run('cargo', 'run', '--offline', '--locked', '--no-default-features', '--example', 'core')
-    run(sys.executable, '-I', '-B', '-S', 'signer/test_bridge.py')
-    if args.reference:
-        for example in ['parity', 'evaluate']:
-            run('cargo', 'run', '--offline', '--locked', '--no-default-features', '--example', example)
-    run('cargo', 'build', '--locked', '--offline', '--features', 'ui', '-j', '2')
-    smoke(ROOT / 'target' / 'debug' / EXE)
-    run(sys.executable, '-B', 'examples/workbench/hosted.py', ROOT / 'target' / 'debug' / EXE)
+    run('cargo', 'test', '--locked', '--offline', '--features', 'ui', '--all-targets', *jobs)
+    run('cargo', 'build', '--locked', '--offline', '--features', 'ui', *jobs)
+    app = ROOT / 'target' / 'debug' / EXE
+    tasks = [
+        lambda: timed('smoke()', smoke, app),
+        lambda: run(sys.executable, '-B', 'examples/workbench/hosted.py', app, capture=True),
+        lambda: core_checks(args.reference),
+    ]
     if args.browser:
-        run(sys.executable, '-B', 'tools/browser_test.py')
+        tasks.append(lambda: run(sys.executable, '-B', 'tools/browser_test.py', capture=True))
+    with ThreadPoolExecutor(max_workers=len(tasks)) as pool:
+        futures = [pool.submit(fn) for fn in tasks]
+        for future in futures:
+            future.result()
+    print_timings(time.perf_counter() - started)
 
 
 if __name__ == '__main__':
