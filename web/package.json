@@ -1,12 +1,14 @@
 {
   "name": "hype-grid-terminal",
-  "version": "0.3.2",
+  "version": "0.4.0-dev",
   "private": true,
   "type": "module",
   "scripts": {
     "typecheck": "tsc --noEmit",
-    "lint": "npm run typecheck && node --experimental-strip-types --test lint.test.mjs",
-    "build": "npm run lint && vite build"
+    "lint": "node --experimental-strip-types --test lint.test.mjs",
+    "test": "node --experimental-strip-types --test terminal.test.mjs",
+    "build": "vite build",
+    "check": "npm run typecheck && npm run lint && npm test && npm run build"
   },
   "dependencies": {
     "@radix-ui/react-tabs": "^1.1.13",

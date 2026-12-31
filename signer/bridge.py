@@ -14,6 +14,7 @@ MARKETS = {
     "testnet": (11035, "api.hyperliquid-testnet.xyz"),
 }
 MAX_INPUT = 4096
+MAX_BATCH_ORDERS = 8
 MAX_TTL_MS = 30_000
 
 
@@ -56,24 +57,34 @@ def check_action(action, asset):
     require(isinstance(action, dict))
     if tuple(action) == ("type", "cancels"):
         require(action["type"] == "cancel" and isinstance(action["cancels"], list))
-        cancel, = action["cancels"]
-        require(isinstance(cancel, dict) and tuple(cancel) == ("a", "o"))
-        require(cancel["a"] == asset and type(cancel["o"]) is int and 0 < cancel["o"] < 2**64)
+        require(1 <= len(action["cancels"]) <= MAX_BATCH_ORDERS)
+        seen = set()
+        for cancel in action["cancels"]:
+            require(isinstance(cancel, dict) and tuple(cancel) == ("a", "o"))
+            require(type(cancel["a"]) is int and cancel["a"] == asset
+                    and type(cancel["o"]) is int and 0 < cancel["o"] < 2**64)
+            require(cancel["o"] not in seen)
+            seen.add(cancel["o"])
         return
 
     require(tuple(action) == ("type", "orders", "grouping"))
     require(action["type"] == "order" and action["grouping"] == "na")
-    require(isinstance(action["orders"], list))
-    order, = action["orders"]
-    require(isinstance(order, dict) and tuple(order) == ("a", "b", "p", "s", "r", "t", "c"))
-    require(order["a"] == asset and type(order["b"]) is bool and order["r"] is False)
-    require(order["t"] == {"limit": {"tif": "Alo"}})
-    hex_id(order["c"], 32)
-    price, size = amount(order["p"], 3), amount(order["s"], 2)
-    for text in (order["p"], order["s"]):
-        require("." not in text or not text.endswith("0"))
-    require("." not in order["p"] or len(price.as_tuple().digits) <= 5)
-    require(price * size >= Decimal("10.50"))
+    require(isinstance(action["orders"], list) and 1 <= len(action["orders"]) <= MAX_BATCH_ORDERS)
+    ids, prices = set(), set()
+    for order in action["orders"]:
+        require(isinstance(order, dict) and tuple(order) == ("a", "b", "p", "s", "r", "t", "c"))
+        require(type(order["a"]) is int and order["a"] == asset
+                and type(order["b"]) is bool and order["r"] is False)
+        require(order["t"] == {"limit": {"tif": "Alo"}})
+        cloid = hex_id(order["c"], 32)
+        price, size = amount(order["p"], 3), amount(order["s"], 2)
+        require(cloid not in ids and price not in prices)
+        ids.add(cloid)
+        prices.add(price)
+        for text in (order["p"], order["s"]):
+            require("." not in text or not text.endswith("0"))
+        require("." not in order["p"] or len(price.as_tuple().digits) <= 5)
+        require(price * size >= Decimal("10.50"))
 
 
 def check_time(request, now):
@@ -125,10 +136,10 @@ def check_grant(request, grant, now):
     action = request["action"]
     require("cancel" in allowed)
     if action["type"] == "order":
-        order = action["orders"][0]
-        require(("buy" if order["b"] else "sell") in allowed)
-        price, size = Decimal(order["p"]), Decimal(order["s"])
-        require(low <= price <= high and size <= max_size and price * size <= max_value)
+        for order in action["orders"]:
+            require(("buy" if order["b"] else "sell") in allowed)
+            price, size = Decimal(order["p"]), Decimal(order["s"])
+            require(low <= price <= high and size <= max_size and price * size <= max_value)
 
 
 def check_roles(request, account_role, agent_role, agents):

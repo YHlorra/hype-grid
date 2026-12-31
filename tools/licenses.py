@@ -110,14 +110,19 @@ def rust(target, texts):
     root = meta['resolve']['root']
     packages = {p['id']: p for p in meta['packages']}
     require(packages[root]['license'] == 'MIT', 'Check Cargo.toml license')
-    direct = set(next(n['dependencies'] for n in meta['resolve']['nodes'] if n['id'] == root))
+    # Count dependencies of any first-party package once. Never skip external
+    # crates just because the application reaches them via an adapter.
+    local = set(meta['workspace_members'])
+    require(all(packages[k]['license'] == 'MIT' and packages[k]['source'] is None for k in local),
+            'Unexpected workspace member')
+    direct = {dep for n in meta['resolve']['nodes'] if n['id'] in local for dep in n['dependencies']}
     locked = {(p['name'], p['version']): p['checksum'] for p in
               tomllib.loads(read(ROOT / 'Cargo.lock'))['package'] if p.get('source') == REGISTRY}
 
     def tree(edges):
         rows = cargo('tree', '--target', target, '--edges', edges, '--prefix', 'none', '--format', '{p}')
         ids = {tuple(row.split()[:2]) for row in rows.splitlines()}
-        ids.remove((packages[root]['name'], 'v' + packages[root]['version']))
+        ids -= {(packages[k]['name'], 'v' + packages[k]['version']) for k in local}
         return ids
 
     active = tree('normal,build')

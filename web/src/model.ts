@@ -24,7 +24,8 @@ export type Summary = {
   seq: number; time: number; observedAt?: number; status?: string; price: string; side: Signal['side']; stage: Signal['stage']
   rebuild: boolean; dipRelease: boolean; released: boolean; halted: boolean; reason: string
 }
-type Monitor = {
+export type Monitor = {
+  strategy?: string; policy?: { bids: string; levels: number } | null
   observedAt: number; lastSync: number | null; verified: boolean; pending: number
   withdrawals: number; alarm: string | null; intent: 'running' | 'paused' | 'stopped'; window: number
 }
@@ -34,6 +35,7 @@ export type Snapshot = ({ mode: 'live'; monitor: Monitor } | { mode: 'simulation
   funds: {
     cash: string; freeCash: string | null; hype: string; freeHype: string | null; lockedHype?: string | null; base: string
     reserve: string; reserved: string | null; gap: string | null; cost: string; equity: string
+    dipFrozen?: string; parkedCash?: string | null; heldHype?: string | null; lockedCash?: string | null
     initialEquity?: string; pnlUsdc?: string; pnlPct?: string
     excessUsdc: string; excessHype: string; initialHype: string; initialCash: string; released: boolean
   }
@@ -41,7 +43,7 @@ export type Snapshot = ({ mode: 'live'; monitor: Monitor } | { mode: 'simulation
     id: string; key?: string; side: Side; price: string; qty: string; status: string
     purpose?: string; source?: string; created: number; onBook?: boolean
     allocation?: {
-      qty: string; feeReserve: string; minPrice: string
+      qty: string; feeReserve: string; minPrice: string; minPriceBasis?: string
       lots: { qty: string; unitCost: string }[]
     }
   }[]
@@ -133,3 +135,29 @@ export function decisionEvent(event: Summary, prev?: Summary): DecisionEvent | u
 // A live trade at the exact boundary belongs to the newly opened bar. Simulation fills settle at close.
 export const closeTime = (ms: number, live = false) => Math.ceil((ms + (live ? 1 : 0)) / BAR_MS) * BAR_MS
 export const utcSeconds = (ms: number) => new Date(ms).toISOString().slice(0, 19).replace('T', ' ')
+
+export function strategyName(monitor: Pick<Monitor, 'strategy' | 'policy'>): string {
+  const version = monitor.strategy
+  if (!version) return '—'
+  if (version.startsWith('carry-v3/')) {
+    const policy = monitor.policy?.bids
+    const names: Record<string, string> = { anchored: 'Anchored', flexible: 'Flexible', continuous: 'Continuous', ladder: 'Ladder' }
+    return policy ? `Carry V3 · ${names[policy] ?? policy}` : 'Carry V3'
+  }
+  if (version.startsWith('range-v3/')) return 'V3 自动区间'
+  return version
+}
+
+export function allocationPriceLabel(basis?: string): string {
+  if (basis === 'priceLimit') return '价格下限'
+  return basis == null ? '最低卖价' : '参考价格'
+}
+
+export function reserveStatus(funds: Pick<Snapshot['funds'], 'gap' | 'released' | 'dipFrozen'>): string {
+  if (funds.dipFrozen === undefined) {
+    return funds.released ? '已释放' : funds.gap == null ? '待核账' : +funds.gap > 0 ? '缺口' : '保留中'
+  }
+  if (funds.gap == null) return '待核账'
+  if (+funds.gap > 0) return '缺口'
+  return +funds.dipFrozen > 0 ? '挂单冻结' : '保留中'
+}

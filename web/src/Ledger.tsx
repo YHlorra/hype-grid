@@ -1,7 +1,7 @@
 import * as Tabs from '@radix-ui/react-tabs'
 import { Fragment, useEffect, useRef, useState } from 'react'
 import { historyPage } from './feed'
-import { closeTime, direction, decisionEvent, guard, number, price, utc, utcSeconds, type Snapshot, type Summary } from './model'
+import { allocationPriceLabel, closeTime, direction, decisionEvent, guard, number, price, utc, utcSeconds, type Snapshot, type Summary } from './model'
 
 type Props = { data: Snapshot; select: (target: { seq: number } | { time: number }) => void }
 
@@ -90,7 +90,8 @@ export function Ledger({ data, select, pinned }: Props & { pinned: boolean }) {
             {expanded && <tr className="id-detail"><td colSpan={8}>
               <div>挂单时间 {utc(order.created)} UTC · 距现价 {validClose ? `${price(Math.abs(+order.price - close))} USDC` : '—'}</div>
               {order.side === 'sell' && (a ? <div className="fifo">
-                <strong>FIFO 分配 {a.qty} HYPE · 最低卖价 {price(a.minPrice)} USDC</strong>
+                <strong>FIFO 分配 {a.qty} HYPE · {allocationPriceLabel(a.minPriceBasis)} {price(a.minPrice)} USDC</strong>
+                {a.minPriceBasis === 'priceLimit' && <div>FIFO 仅追溯成本，卖价不受历史成本约束</div>}
                 {data.monitor && <div>其中手续费预留 {a.feeReserve} HYPE</div>}
                 {a.lots.map((lot, i) => <div key={i}>批次 {i + 1} · {lot.qty} HYPE · 单位成本 <span title={lot.unitCost}>{number(lot.unitCost, 3, 8)}</span> USDC</div>)}
               </div> : <div>此快照缺少批次分配明细</div>)}

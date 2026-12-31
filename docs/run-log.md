@@ -30,7 +30,7 @@
 
 - 原稿同时要求 `GTC` 和只挂单。[下单接口](https://hyperliquid.gitbook.io/hyperliquid-docs/for-developers/api/exchange-endpoint)只能选一个 `tif`，故取 `Alo`。模型的 0.001 格点还须满足[现货精度](https://hyperliquid.gitbook.io/hyperliquid-docs/for-developers/api/tick-and-lot-size)。[交易所最低额](https://hyperliquid.gitbook.io/hyperliquid-docs/for-developers/api/error-responses)为 10 USDC，10.50 是策略缓冲。
 - [费率表](https://hyperliquid.gitbook.io/hyperliquid-docs/trading/fees)只能用于估算。实际成本按[逐笔成交](https://hyperliquid.gitbook.io/hyperliquid-docs/for-developers/api/websocket/subscriptions)的 `feeToken` 和带符号的 `fee` 核算，净到账成本已含的买费不再扣一次。
-- [成交查询](https://hyperliquid.gitbook.io/hyperliquid-docs/for-developers/api/info-endpoint)的 `userFillsByTime` 专条写明每次最多 2000 笔、仅最近 10000 笔可查，时间查询总则另列 500 项或不同区块。两者优先级不明，[补查程序](../src/venue/fills.rs)按 500 项拆窗。同毫秒仍截断或历史已滚出时，无法凭挂单消失推断余额已释放。
+- [成交查询](https://hyperliquid.gitbook.io/hyperliquid-docs/for-developers/api/info-endpoint)的 `userFillsByTime` 专条写明每次最多 2000 笔、仅最近 10000 笔可查，时间查询总则另列 500 项或不同区块。两者优先级不明，[补查程序](../crates/exchange/src/venue/fills.rs)按 500 项拆窗。同毫秒仍截断或历史已滚出时，无法凭挂单消失推断余额已释放。
 - [API 钱包](https://hyperliquid.gitbook.io/hyperliquid-docs/for-developers/api/nonces-and-api-wallets)按签名人管理 `nonce`，查账用实际交易地址。`expiresAfter` 限制请求受理时间，授权过期后在簿单仍可能成交。[官方 SDK 签名函数](https://github.com/hyperliquid-dex/hyperliquid-python-sdk/blob/4e436273ab1bec32ca9cd78918f203daaf4fc0a5/hyperliquid/utils/signing.py)只核过源码与 0.24.1 发布包，未实签。
 - 18:33 同一连接约 14 秒内收到 2 帧 `l2Book`、25 帧 `bbo`，因此选用[最优报价订阅](https://hyperliquid.gitbook.io/hyperliquid-docs/for-developers/api/websocket/subscriptions)。18:51 [主网探针](../examples/feed_probe.rs)取得 829 根连续闭合线和 3 帧 `bbo`，未触发静默补查，也未验证断线恢复。
 
@@ -46,9 +46,9 @@
 
 [原在线入口复算](../tools/oracle.py)首次把 684 根预热线和当前线交给 `_evaluate`，之后每次取截至当前的 686 根，传入上一根经 JSON 往返的 `state`，重新预热指标。校验和取末 685 根。小时指标只合并整点收齐的两根半小时线。
 
-连续递推与在线滚动的八档报价相同，但 11 月 14 日第 14 至 48 根的步距和状态校验和不同，因此用在线滚动结果作基准。原引擎同根恢复会丢失首次重建事件，[Rust 检查点](../src/signal.rs)保留首次完整决策。
+连续递推与在线滚动的八档报价相同，但 11 月 14 日第 14 至 48 根的步距和状态校验和不同，因此用在线滚动结果作基准。原引擎同根恢复会丢失首次重建事件，[Rust 检查点](../crates/strategy/src/signal.rs)保留首次完整决策。
 
-11 月 14 日第 8 根进入下跌保护，第 12 根转观察，第 14 根收复边界并重建，出现三段中唯一一次专款释放信号。原 Go 执行逻辑可能在急跌后重新开放专款。[熔断](../src/crash.rs)与释放同时发生时，[账本](../src/ledger.rs)优先执行熔断，消耗释放事件并保留专款，恢复后不补放。
+11 月 14 日第 8 根进入下跌保护，第 12 根转观察，第 14 根收复边界并重建，出现三段中唯一一次专款释放信号。原 Go 执行逻辑可能在急跌后重新开放专款。[熔断](../crates/strategy/src/crash.rs)与释放同时发生时，[账本](../crates/engine/src/ledger.rs)优先执行熔断，消耗释放事件并保留专款，恢复后不补放。
 
 ## 三段回放与静置对照
 
@@ -64,7 +64,7 @@
 
 2026-12-28 基线（`560175d`，正常 / 压力，USDC）中，10 月 9 日与上表相同，10 月 29 日为 -1.033663444 / -6.119460616，11 月 14 日为 -34.736385832 / -34.890241664。引入分层卖价下限、按手续费调整买量后，后两日的差额发生变化。
 
-[模拟器](../src/simulation.rs)只撮合每根 K 线开盘时已在簿的订单。正常档要求收盘价严格越过挂价，成交上限为当根成交量的 0.1%，费率 0.04%。压力档要求越过挂价的幅度大于 0.2%，上限降到 0.01%，费率升至 0.08%。两档均按挂价成交，买费扣 HYPE，卖费扣 USDC。
+[模拟器](../crates/engine/src/simulation.rs)只撮合每根 K 线开盘时已在簿的订单。正常档要求收盘价严格越过挂价，成交上限为当根成交量的 0.1%，费率 0.04%。压力档要求越过挂价的幅度大于 0.2%，上限降到 0.01%，费率升至 0.08%。两档均按挂价成交，买费扣 HYPE，卖费扣 USDC。
 
 两档都只有横盘日胜过静置。半小时线无法还原盘中路径、排队、深度和撤单延迟。三个独立窗口不能证明连续运行 72 小时，也无法核实原稿试验 175、176 的实际成交、收益或回撤。
 

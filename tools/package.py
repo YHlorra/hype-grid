@@ -12,15 +12,15 @@ import zipfile
 ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / 'dist'
 BIN = ROOT / 'target/release/hype-grid.exe'
-FILES = ['.gitignore', '.github/workflows/check.yml', '.github/workflows/release.yml',
+FILES = ['.gitignore', '.github/workflows/check.yml', '.github/workflows/release.yml', '.github/actions/prepare/action.yml',
          'AGENTS.md', 'Cargo.toml', 'Cargo.lock',
          'LICENSE', 'THIRD_PARTY_NOTICES.txt', 'README.md', 'README.zh-CN.md', 'docs/api.md',
          'docs/operations.md', 'docs/run-log.md', 'docs/build-in-public.md', 'docs/screens/walkthrough.mp4',
          'web/index.html', 'web/package.json', 'web/package-lock.json', 'web/vite.config.ts',
-         'web/tsconfig.json', 'web/design.ts', 'web/lint.test.mjs', 'signer/.gitignore',
+         'web/tsconfig.json', 'web/design.ts', 'web/lint.test.mjs', 'web/terminal.test.mjs', 'signer/.gitignore',
          'signer/requirements.txt', 'signer/bridge.py', 'signer/test_bridge.py', 'examples/config.example.json',
          'examples/reference.json', 'examples/reference/mod.rs']
-PATTERNS = ['src/**/*.rs', 'tests/*.rs', 'examples/*.rs', 'examples/workbench/*.py', 'web/src/**/*.tsx',
+PATTERNS = ['crates/*/Cargo.toml', 'crates/*/src/**/*.rs', 'crates/*/tests/**/*.rs', 'crates/*/examples/*.rs', 'src/**/*.rs', 'tests/*.rs', 'examples/*.rs', 'examples/workbench/*.py', 'web/src/**/*.tsx',
             'web/src/**/*.css', 'web/src/**/*.ts', 'tools/*.py', 'tools/*.ps1', 'docs/screens/*.png']
 
 
@@ -40,6 +40,7 @@ def inspect_file(path, files):
     if path.suffix == '.py':
         compile(data, name, 'exec')
     if path.suffix == '.md':
+        assert 'HYPE-GRID-PRIVATE-ONLY' not in text, f'{name}: local instructions'
         for target in re.findall(r'(?:\]\(|^\[[^\]]+\]:\s+)([^)\s]+)', text, re.M):
             url = urlsplit(target)
             if url.scheme in {'http', 'https', 'mailto'} or target.startswith('#'):
@@ -61,7 +62,7 @@ def sources():
     if (ROOT / '.git').exists():
         paths = subprocess.check_output(['git', 'ls-files', '-z', '--cached'], cwd=ROOT, timeout=15)
         tracked = {name for name in paths.decode().split('\0') if name and (ROOT / name).exists()}
-        unexpected = (files.keys() - tracked - set(FILES)) | (tracked - files.keys())
+        unexpected = tracked ^ files.keys()
         assert not unexpected, f'Check untracked sources or package scope: {sorted(unexpected)}'
     return files
 

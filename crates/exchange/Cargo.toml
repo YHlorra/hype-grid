@@ -1,0 +1,20 @@
+[package]
+name = "grid-exchange"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+grid-engine = { path = "../engine" }
+serde.workspace = true
+serde_json.workspace = true
+rust_decimal.workspace = true
+reqwest.workspace = true
+futures-util.workspace = true
+tokio-tungstenite.workspace = true
+tokio = { workspace = true, features = ["rt","macros","net","time","sync","io-util"] }

@@ -7,8 +7,7 @@ use serde_json::{Value, json};
 use std::{error::Error, time::Instant};
 
 #[cfg(feature = "app")]
-#[path = "../src/view.rs"]
-mod view;
+use grid_view as view;
 
 #[cfg(feature = "app")]
 fn risk(seed: Simulation) -> Result<Value, Box<dyn Error>> {

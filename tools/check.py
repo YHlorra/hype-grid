@@ -15,6 +15,8 @@ import tempfile
 import threading
 import time
 
+import modules
+
 ROOT = Path(__file__).resolve().parents[1]
 EXE = 'hype-grid.exe' if sys.platform == 'win32' else 'hype-grid'
 _TIMING_LOCK = threading.Lock()
@@ -83,28 +85,53 @@ def static_checks():
     for row in refs:
         assert datetime.fromtimestamp(row['start'] / 1000, UTC).isoformat() == row['day'] + 'T00:00:00+00:00'
         assert all(re.fullmatch('[a-f0-9]{64}', row[key]) for key in ('bars', 'oracle'))
-    tree = subprocess.check_output(['cargo', 'tree', '--locked', '--offline', '--no-default-features',
-                                    '--edges', 'normal', '--prefix', 'none', '--depth', '1'], cwd=ROOT, timeout=60)
-    deps = {line.split()[0] for line in tree.decode().splitlines()[1:]}
-    extra = deps - {'rust_decimal', 'serde', 'serde_json', 'sha2', 'thiserror'}
-    assert not extra, f'Keep application dependencies behind the app feature: {sorted(extra)}'
-    print(f'{len(files)} public files checked, core dependencies: {sorted(deps)}', flush=True)
+    modules.check_workspace()
+    print(f'{len(files)} public files checked, module boundaries verified', flush=True)
     client_smoke()
 
 
+def run_module(module, action, jobs, capture=False):
+    for command in modules.commands(module, action, jobs):
+        run(*command, capture=capture)
+
+
+def build_assets():
+    # Cargo embeds these files with include_str!. Rewriting identical bytes
+    # invalidates every downstream UI test binary, even on a backend-only edit.
+    web = ROOT / 'web'
+    with tempfile.TemporaryDirectory(dir=web) as folder:
+        stage = Path(folder)
+        command, = modules.commands('web', 'build', [])
+        run(*command, '--', '--outDir', stage.name, capture=True)
+        for name in ('index.html', 'assets/app.js', 'assets/app.css'):
+            if not (stage / name).is_file():
+                raise RuntimeError(f'frontend missing required output: {name}')
+        for source in stage.rglob('*'):
+            if not source.is_file():
+                continue
+            target = web / 'dist' / source.relative_to(stage)
+            if target.is_file() and target.read_bytes() == source.read_bytes():
+                continue
+            target.parent.mkdir(parents=True, exist_ok=True)
+            source.replace(target)
+
+
 def phase1(include_bridge):
-    # Independent static checks, fmt, frontend build, license check and signer unit tests.
     tasks = [
         lambda: timed('static_checks + client_smoke', static_checks),
-        lambda: run('cargo', 'fmt', '--check', capture=True),
-        lambda: run(shutil.which('npm') or 'npm', '--prefix', 'web', '--offline', 'run', 'build', capture=True),
+        lambda: run(sys.executable, '-B', 'tools/test_modules.py', capture=True),
+        lambda: run('cargo', 'fmt', '--all', '--check', capture=True),
+        build_assets,
+        lambda: run_module('web', 'test', [], capture=True),
+        lambda: run(shutil.which('npm') or 'npm', '--prefix', 'web', '--offline', 'run', 'typecheck', capture=True),
+        lambda: run(shutil.which('npm') or 'npm', '--prefix', 'web', '--offline', 'run', 'lint', capture=True),
     ]
     if sys.platform == 'win32':
         tasks.append(lambda: run(sys.executable, '-B', 'tools/licenses.py', '--check', capture=True))
     else:
         print('Windows package license comparison not run. Audit your target separately.', flush=True)
     if include_bridge:
-        tasks.append(lambda: run(sys.executable, '-I', '-B', '-S', 'signer/test_bridge.py', capture=True))
+        tasks.append(lambda: run_module('bridge', 'test', [], capture=True))
     with ThreadPoolExecutor(max_workers=len(tasks)) as pool:
         futures = [pool.submit(fn) for fn in tasks]
         for future in futures:
@@ -217,6 +244,7 @@ def client_smoke():
 
 def core_checks(reference):
     run('cargo', 'run', '--offline', '--locked', '--no-default-features', '--example', 'core', capture=True)
+    run(sys.executable, '-B', 'tools/test_range.py', *(['--reference'] if reference else []), capture=True)
     if reference:
         for example in ['parity', 'evaluate']:
             run('cargo', 'run', '--offline', '--locked', '--no-default-features', '--example', example, capture=True)
@@ -224,6 +252,8 @@ def core_checks(reference):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--module', choices=modules.MODULES, help='only run one component, without the full gate')
+    parser.add_argument('--action', choices=modules.ACTIONS, help='module action (default: check). For JS/Python test-build checks syntax')
     parser.add_argument('--browser', action='store_true', help='run isolated Playwright tests')
     parser.add_argument('--reference', action='store_true', help='require local reference inputs')
     parser.add_argument('--lint', action='store_true', help='check source scope, core dependencies, frontend tests, build, fmt and Clippy only')
@@ -238,12 +268,19 @@ def main():
         parser.error('--jobs must be positive')
     started = time.perf_counter()
     jobs = cargo_jobs(args.jobs)
+    if args.action and not args.module:
+        parser.error('--action requires --module')
+    if args.module:
+        if args.browser or args.reference or args.lint:
+            parser.error('full-workspace flags cannot be combined with --module')
+        run_module(args.module, args.action or 'check', jobs)
+        return
     phase1(include_bridge=not args.lint)
-    run('cargo', 'clippy', '--offline', '--locked', '--all-targets', '--features', 'ui', *jobs, '--', '-D', 'warnings')
+    run('cargo', 'clippy', '--workspace', '--offline', '--locked', '--all-targets', '--features', 'ui', *jobs, '--', '-D', 'warnings')
     if args.lint:
         print_timings(time.perf_counter() - started)
         return
-    run('cargo', 'test', '--locked', '--offline', '--features', 'ui', '--all-targets', *jobs)
+    run('cargo', 'test', '--workspace', '--locked', '--offline', '--features', 'ui', '--all-targets', *jobs)
     run('cargo', 'build', '--locked', '--offline', '--features', 'ui', *jobs)
     app = ROOT / 'target' / 'debug' / EXE
     tasks = [

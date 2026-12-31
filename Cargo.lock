@@ -372,6 +372,114 @@ dependencies = [
 ]
 
 [[package]]
+name = "grid-api"
+version = "0.4.0-dev"
+dependencies = [
+ "axum",
+ "getrandom 0.3.4",
+ "grid-engine",
+ "grid-store",
+ "grid-view",
+ "reqwest",
+ "rusqlite",
+ "rust_decimal",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tokio",
+ "tokio-stream",
+]
+
+[[package]]
+name = "grid-engine"
+version = "0.4.0-dev"
+dependencies = [
+ "grid-strategy",
+ "rust_decimal",
+ "serde",
+ "serde_json",
+ "sha2",
+ "thiserror",
+]
+
+[[package]]
+name = "grid-exchange"
+version = "0.4.0-dev"
+dependencies = [
+ "futures-util",
+ "grid-engine",
+ "reqwest",
+ "rust_decimal",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tokio-tungstenite",
+]
+
+[[package]]
+name = "grid-live"
+version = "0.4.0-dev"
+dependencies = [
+ "futures-util",
+ "getrandom 0.3.4",
+ "grid-api",
+ "grid-engine",
+ "grid-exchange",
+ "grid-signer",
+ "grid-store",
+ "grid-view",
+ "rust_decimal",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tokio",
+]
+
+[[package]]
+name = "grid-signer"
+version = "0.4.0-dev"
+dependencies = [
+ "grid-engine",
+ "rust_decimal",
+ "serde",
+ "serde_json",
+ "sha2",
+ "thiserror",
+ "tokio",
+]
+
+[[package]]
+name = "grid-store"
+version = "0.4.0-dev"
+dependencies = [
+ "rusqlite",
+ "sha2",
+ "thiserror",
+]
+
+[[package]]
+name = "grid-strategy"
+version = "0.4.0-dev"
+dependencies = [
+ "rust_decimal",
+ "serde",
+ "serde_json",
+ "sha2",
+ "thiserror",
+]
+
+[[package]]
+name = "grid-view"
+version = "0.4.0-dev"
+dependencies = [
+ "grid-engine",
+ "rust_decimal",
+ "serde",
+ "serde_json",
+ "sha2",
+]
+
+[[package]]
 name = "hashbrown"
 version = "0.17.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -436,21 +544,22 @@ checksum = "62d75c6c4b2ce8385bdbe2bd2355b3df6a50f75d42b18d460d05c6e094c025b3"
 
 [[package]]
 name = "hype-grid"
-version = "0.3.2"
+version = "0.4.0-dev"
 dependencies = [
- "axum",
- "futures-util",
  "getrandom 0.3.4",
+ "grid-api",
+ "grid-engine",
+ "grid-exchange",
+ "grid-live",
+ "grid-signer",
+ "grid-store",
+ "grid-view",
  "reqwest",
- "rusqlite",
  "rust_decimal",
  "serde",
  "serde_json",
  "sha2",
- "thiserror",
  "tokio",
- "tokio-stream",
- "tokio-tungstenite",
 ]
 
 [[package]]

@@ -1,8 +1,6 @@
-mod live;
-mod monitor;
 mod paper;
 mod server;
-mod view;
+use grid_view as view;
 use hype_grid::{
     BAR_INTERVAL, CHECKPOINT_BARS, WARMUP,
     candle::Candle,
@@ -17,7 +15,7 @@ use std::{
     path::PathBuf,
     time::{Duration, Instant},
 };
-use view::{Frame, SNAPSHOT_WINDOW};
+use view::{Frame, SNAPSHOT_WINDOW, frames};
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
 const DEFAULT_INTERVAL: Duration = Duration::from_secs(5);
@@ -26,23 +24,8 @@ const MAX_INTERVAL_MS: u64 = 3_600_000;
 
 fn usage() -> String {
     format!(
-        "HYPE Grid • HYPE/USDC spot\n  hype-grid [demo | paper | replay <{BAR_INTERVAL}.json>] [--data DIR] [--port PORT] [--interval-ms MS] [--stress] [--once]\n  hype-grid hosted [demo | paper | replay <{BAR_INTERVAL}.json>] [--data DIR] [--port PORT]\n  hype-grid hosted live restart CONFIG\n  hype-grid inspect\n  hype-grid live preview CONFIG\n  hype-grid live approve CONFIG [--monitor PORT]\n  hype-grid live restart CONFIG [--monitor PORT] [--headless]\n\nHosted serves only the read-only API, announces its endpoint as JSON and exits on stdin EOF.\nLive requires explicit local authorization and an isolated agent. For demo and replay no wallet is required. Demo uses synthetic prices. Replay reads a local Hyperliquid candleSnapshot.\n--once finishes without starting the UI. paper and inspect use public market data only."
+        "HYPE Grid • HYPE/USDC spot\n  hype-grid [demo | paper | replay <{BAR_INTERVAL}.json>] [--data DIR] [--port PORT] [--interval-ms MS] [--stress] [--once]\n  hype-grid hosted [demo | paper | replay <{BAR_INTERVAL}.json>] [--data DIR] [--port PORT]\n  hype-grid hosted live restart CONFIG\n  hype-grid inspect\n  hype-grid live policy CONFIG anchored|flexible|ladder|continuous LEVELS\n  hype-grid live preview CONFIG\n  hype-grid live approve CONFIG [--monitor PORT]\n  hype-grid live restart CONFIG [--monitor PORT] [--headless]\n\nHosted serves only the read-only API, announces its endpoint as JSON and exits on stdin EOF.\nLive requires explicit local authorization and an isolated agent. For demo and replay no wallet is required. Demo uses synthetic prices. Replay reads a local Hyperliquid candleSnapshot.\n--once finishes without starting the UI. paper and inspect use public market data only."
     )
-}
-
-/// The process owner gets only a loopback endpoint and public metadata.
-/// A ready listener is not evidence of a verified account or fresh market.
-fn announce(host: &str, mode: &str, seq: u64) -> Result<()> {
-    use std::io::Write;
-    let mut stdout = std::io::stdout().lock();
-    let message = serde_json::json!({
-        "event":"ready","protocol":1,"version":env!("CARGO_PKG_VERSION"),
-        "pid":std::process::id(),"mode":mode,"origin":format!("http://{host}"),
-        "ui":false,"api":"/v1/","auth":mode=="live","seq":seq,
-    });
-    writeln!(stdout, "{message}")?;
-    stdout.flush()?;
-    Ok(())
 }
 
 struct Options {
@@ -228,17 +211,6 @@ impl Run {
             .ok_or_else(|| "no decisions".into())
     }
 }
-fn frames(rows: Vec<(u64, Vec<u8>)>) -> Result<Vec<Frame>> {
-    rows.into_iter()
-        .map(|(seq, raw)| {
-            let f: Frame = serde_json::from_slice(&raw)?;
-            if f.summary.seq != seq {
-                return Err("snapshot sequence mismatch".into());
-            }
-            Ok(f)
-        })
-        .collect()
-}
 #[tokio::main(worker_threads = 2)]
 async fn main() -> Result<()> {
     let start = Instant::now();
@@ -251,7 +223,7 @@ async fn main() -> Result<()> {
         }
         Some("live") => {
             args.next();
-            return live::launch(args, hosted).await;
+            return grid_live::launch(args, hosted).await;
         }
         Some("inspect") if !hosted => {
             use hype_grid::{market::Network, venue::Venue};
@@ -278,7 +250,7 @@ async fn main() -> Result<()> {
     if hosted {
         // Do not leave an orphan on EOF, including while paper is waiting for
         // its initial market snapshot. Live has its own in-flight write barrier.
-        let eof = live::detach_on_eof(std::io::stdin());
+        let eof = grid_api::hosted::detach_on_eof(std::io::stdin());
         tokio::select! {
             biased;
             _ = eof => Ok(()),

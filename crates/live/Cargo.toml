@@ -1,0 +1,27 @@
+[package]
+name = "grid-live"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+grid-engine = { path = "../engine" }
+grid-exchange = { path = "../exchange" }
+grid-api = { path = "../api" }
+grid-view = { path = "../view" }
+grid-signer = { path = "../signer" }
+grid-store = { path = "../store" }
+serde.workspace = true
+serde_json.workspace = true
+rust_decimal.workspace = true
+sha2.workspace = true
+futures-util.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "net", "sync", "time", "signal"] }
+
+[dev-dependencies]
+getrandom.workspace = true

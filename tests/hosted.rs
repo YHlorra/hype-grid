@@ -71,6 +71,8 @@ async fn hosted_reuses_standalone_checkpoint_and_stops_on_eof() {
         let ready: Value = serde_json::from_str(&line).unwrap();
         assert_eq!(ready["event"], "ready");
         assert_eq!(ready["protocol"], 1);
+        assert_eq!(ready["capabilities"]["policy"], true);
+        assert_eq!(ready["capabilities"]["maxBatchOrders"], 8);
         assert_eq!(ready["version"], env!("CARGO_PKG_VERSION"));
         assert_eq!(ready["pid"], child.id().unwrap());
         assert_eq!(ready["mode"], "simulation");

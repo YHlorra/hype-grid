@@ -145,6 +145,8 @@ class ParserTests(unittest.TestCase):
         replies = {("userRole", OWNER): {"role": "user"},
                    ("userRole", AGENT): {"role": "agent", "data": {"user": OWNER}},
                    ("extraAgents", OWNER): [{"address": AGENT, "validUntil": NOW + 20_000}]}
+        self.batch()
+        self.check()
         arrivals = Barrier(3, timeout=2)
         closed = []
         test = self
@@ -181,6 +183,44 @@ class ParserTests(unittest.TestCase):
             context.check_hostname, context.verify_mode = True, ssl.CERT_NONE
             with self.assertRaises(ValueError):
                 bridge["verify_agent"](self.request)
+
+    def batch(self):
+        self.grant.update(minPrice="35", maxPrice="42", maxOrderHype="0.3", maxOrderUsdc="12.60")
+        self.request["action"]["orders"] = [self.order | dict(
+            b=bool(i % 2), p=str(35+i), c=f"0x{i+1:032x}") for i in range(8)]
+
+    def test_eight_mixed_orders_and_all_later_rows_are_checked(self):
+        self.batch()
+        self.assertLessEqual(len(wire(self.request)), bridge["MAX_INPUT"])
+        self.check()
+        rows = self.request["action"]["orders"]
+        for change in [dict(a=11035), dict(c=rows[0]["c"]), dict(p=rows[0]["p"]),
+                       dict(p="43"), dict(s="0.31"), dict(b=1), dict(r=True),
+                       dict(t={"limit":{"tif":"Gtc"}})]:
+            old=rows[-1]
+            rows[-1]=old | change
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                self.check()
+            rows[-1]=old
+        for count in [0,9]:
+            self.request["action"]["orders"] = rows[:count] if count==0 else rows+[rows[0]]
+            with self.assertRaises(ValueError):
+                self.check()
+        self.request["action"]["orders"]=rows
+        for permission in ["buy","sell"]:
+            self.grant["actions"]=[permission,"cancel"]
+            with self.assertRaises(ValueError):
+                self.check()
+
+    def test_batch_cancels_validate_each_oid_and_bound_length(self):
+        rows=[dict(a=10107,o=i+1) for i in range(8)]
+        self.request["action"]=dict(type="cancel",cancels=rows)
+        self.check()
+        for invalid in [rows[:-1]+[dict(a=11035,o=9)], rows[:-1]+[rows[0]],
+                        rows[:-1]+[dict(a=10107,o=True)],rows+[dict(a=10107,o=9)],[]]:
+            self.request["action"]["cancels"]=invalid
+            with self.assertRaises(ValueError):
+                self.check()
 
     def test_deny_order_changes(self):
         for patch in [dict(a=11035), dict(b=1), dict(p="35.00"), dict(p=35), dict(p="35e0"),

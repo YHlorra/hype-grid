@@ -52,9 +52,9 @@ if ((Get-FileHash -Algorithm SHA256 $archive).Hash -ne $sha256) { throw "SHA-256
 $bin = "$package/llvm-tools-preview/lib/rustlib/$hostTriple/bin"
 tar.exe -xf $archive -C $tools --strip-components 6 "$bin/llvm-cov.exe" "$bin/llvm-profdata.exe"
 
-$tests = @('hype_grid', 'funds')
+$tests = @('grid_engine', 'grid_strategy', 'funds')
 $build = @('run', $nightly, 'cargo', 'test', '--locked', '--offline', '--target-dir', $target,
-    '-j', '1', '--no-default-features', '--lib', '--test', 'funds', '--no-run', '--message-format=json-render-diagnostics')
+    '-j', '1', '--no-default-features', '-p', 'grid-engine', '-p', 'grid-strategy', '--lib', '--test', 'funds', '--no-run', '--message-format=json-render-diagnostics')
 if (!$Baseline) {
     $tests += 'boundaries','fee_guard'
     $build += '--test', 'boundaries','--test','fee_guard'
@@ -72,7 +72,7 @@ foreach ($name in $tests) {
 }
 $profile = Join-Path $run 'merged.profdata'
 Invoke-CoverageProcess "$tools/llvm-profdata.exe" @('merge', '-sparse', '-j', '1', $raw, '-o', $profile) 30
-$sources = $modules | ForEach-Object { "src/$_.rs" }
+$sources = $modules | ForEach-Object { if ($_ -eq 'crash') { "crates/strategy/src/$_.rs" } else { "crates/engine/src/$_.rs" } }
 $common = $objects + @("-instr-profile=$profile", '-num-threads=1', '-sources') + $sources
 $cov = "$tools/llvm-cov.exe"
 Invoke-CoverageProcess $cov (@('report') + $common) 30 "$run/report.txt"

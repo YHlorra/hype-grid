@@ -15,3 +15,5 @@ grant.json
 *.local.json
 /live-state/
 __pycache__/
+/.private/
+*.policy.json

@@ -1,0 +1,21 @@
+[package]
+name = "grid-signer"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+grid-engine = { path = "../engine" }
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["time", "io-util", "process"] }
+
+[dev-dependencies]
+rust_decimal.workspace = true
