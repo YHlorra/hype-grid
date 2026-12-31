@@ -373,7 +373,7 @@ dependencies = [
 
 [[package]]
 name = "grid-api"
-version = "0.4.0-dev"
+version = "0.4.0"
 dependencies = [
  "axum",
  "getrandom 0.3.4",
@@ -392,7 +392,7 @@ dependencies = [
 
 [[package]]
 name = "grid-engine"
-version = "0.4.0-dev"
+version = "0.4.0"
 dependencies = [
  "grid-strategy",
  "rust_decimal",
@@ -404,7 +404,7 @@ dependencies = [
 
 [[package]]
 name = "grid-exchange"
-version = "0.4.0-dev"
+version = "0.4.0"
 dependencies = [
  "futures-util",
  "grid-engine",
@@ -418,7 +418,7 @@ dependencies = [
 
 [[package]]
 name = "grid-live"
-version = "0.4.0-dev"
+version = "0.4.0"
 dependencies = [
  "futures-util",
  "getrandom 0.3.4",
@@ -437,7 +437,7 @@ dependencies = [
 
 [[package]]
 name = "grid-signer"
-version = "0.4.0-dev"
+version = "0.4.0"
 dependencies = [
  "grid-engine",
  "rust_decimal",
@@ -450,7 +450,7 @@ dependencies = [
 
 [[package]]
 name = "grid-store"
-version = "0.4.0-dev"
+version = "0.4.0"
 dependencies = [
  "rusqlite",
  "sha2",
@@ -459,7 +459,7 @@ dependencies = [
 
 [[package]]
 name = "grid-strategy"
-version = "0.4.0-dev"
+version = "0.4.0"
 dependencies = [
  "rust_decimal",
  "serde",
@@ -470,7 +470,7 @@ dependencies = [
 
 [[package]]
 name = "grid-view"
-version = "0.4.0-dev"
+version = "0.4.0"
 dependencies = [
  "grid-engine",
  "rust_decimal",
@@ -544,7 +544,7 @@ checksum = "62d75c6c4b2ce8385bdbe2bd2355b3df6a50f75d42b18d460d05c6e094c025b3"
 
 [[package]]
 name = "hype-grid"
-version = "0.4.0-dev"
+version = "0.4.0"
 dependencies = [
  "getrandom 0.3.4",
  "grid-api",

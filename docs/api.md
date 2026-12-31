@@ -21,7 +21,7 @@ Windows 在可执行文件名后加 `.exe`。示例在临时目录读取事件�
 父进程保持子进程的 stdin 管道写端打开，分开消费 stdout 与 stderr。限时读取 stdout 首行，示例为一行 JSON。
 
 ```json
-{"event":"ready","protocol":1,"version":"0.4.0-dev","pid":1234,"mode":"simulation","origin":"http://127.0.0.1:50178","api":"/v1/","ui":false,"auth":false,"seq":48,"capabilities":{"policy":true,"maxBatchOrders":8}}
+{"event":"ready","protocol":1,"version":"0.4.0","pid":1234,"mode":"simulation","origin":"http://127.0.0.1:50178","api":"/v1/","ui":false,"auth":false,"seq":48,"capabilities":{"policy":true,"maxBatchOrders":8}}
 ```
 
 1. 校验 `event`、`protocol`、子 PID、选定模式、`api`、`ui`、正序号及严格的 `http://127.0.0.1:端口`。实盘要求 `auth=true`。可选 `capabilities` 仅描述程序能力，缺失时按未知处理，不能据此开启交易。

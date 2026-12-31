@@ -30,7 +30,7 @@ cargo run --locked --features ui -- demo --port 0
 
 - **回放自己的行情**，或用 `paper` 接入公开行情模拟交易。见[运行与恢复](docs/operations.md)。
 - **接入自己的前端**，从[宿主示例](examples/workbench/hosted.py)和[只读接口](docs/api.md)开始。Rust 后端可以脱离 Node 和浏览器独立运行。
-- **查看源码与上一发行版的差异**，见[升级指南](docs/operations.md#升级与回退)。源码分支已支持可选的 V3 策略和批量撤挂，演示继续使用 H 模型。
+- **从 v0.3.2 升级**，见[升级指南](docs/operations.md#升级与回退)。0.4 版新增可选的 V3 策略和批量撤挂，演示继续使用 H 模型。
 
 **交给编码 Agent** · “在干净检出中构建离线演示，用同一临时数据目录执行两次 `demo --once`，确认两次模拟快照逐字节一致且序号为 144，随后停止。不要访问账户、签名器或已有运行实例。”
 

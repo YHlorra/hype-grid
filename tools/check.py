@@ -71,6 +71,8 @@ def timed(label, fn, *args, **kwargs):
 
 def static_checks():
     from package import inspect_file, sources
+    from release import version
+    version()
     files = sources()
     for path in files.values():
         inspect_file(path, files)
@@ -120,6 +122,7 @@ def phase1(include_bridge):
     tasks = [
         lambda: timed('static_checks + client_smoke', static_checks),
         lambda: run(sys.executable, '-B', 'tools/test_modules.py', capture=True),
+        lambda: run(sys.executable, '-B', 'tools/test_release.py', capture=True),
         lambda: run('cargo', 'fmt', '--all', '--check', capture=True),
         build_assets,
         lambda: run_module('web', 'test', [], capture=True),

@@ -12,7 +12,7 @@ import zipfile
 ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / 'dist'
 BIN = ROOT / 'target/release/hype-grid.exe'
-FILES = ['.gitignore', '.github/workflows/check.yml', '.github/workflows/release.yml', '.github/actions/prepare/action.yml',
+FILES = ['.gitignore', '.github/workflows/check.yml', '.github/actions/prepare/action.yml',
          '.github/ISSUE_TEMPLATE/bug.yml', '.github/ISSUE_TEMPLATE/config.yml', '.github/PULL_REQUEST_TEMPLATE.md',
          'AGENTS.md', 'CONTRIBUTING.md', 'SECURITY.md', 'docs/architecture.md', 'Cargo.toml', 'Cargo.lock',
          'LICENSE', 'THIRD_PARTY_NOTICES.txt', 'README.md', 'README.zh-CN.md', 'docs/api.md',

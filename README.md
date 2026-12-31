@@ -30,7 +30,7 @@ At **#48**, the H model has paused buying. Why can it sell only 0.0084 more HYPE
 
 - **Replay your candles** or run simulated orders against public prices with `paper`. See [modes and recovery](docs/operations.md).
 - **Build a client** with the [hosted example](examples/workbench/hosted.py) and [read-only API](docs/api.md). The Rust backend runs without Node or a browser.
-- **Review changes since the last release** in the [upgrade guide](docs/operations.md#升级与回退). The source branch includes opt-in V3 policies and batch execution. The demo still runs the H model.
+- **Upgrade from v0.3.2** in the [upgrade guide](docs/operations.md#升级与回退). Version 0.4 adds opt-in V3 policies and batch execution. The demo still runs the H model.
 
 **For a coding agent** · “Build the offline demo in a clean checkout, run `demo --once` twice with the same temporary data folder, and confirm identical simulation snapshots at sequence 144. Stop there. Leave accounts, signers and running instances untouched.”
 

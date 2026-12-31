@@ -29,3 +29,9 @@ On Linux use `python -m playwright install --with-deps chromium` if system depen
 Name the behavior that changed, add a failing case for the old behavior, and report what you ran. For public interfaces, include evidence that old callers and stored data still work. Describe migration and rollback limits before proposing an incompatible change. The same checks apply to agent-assisted work.
 
 To test packaging locally on Windows x64, build the web assets first, run `cargo build --locked --release --features ui`, then `python -B tools/package.py`. It verifies licenses and runs an extracted demo. Keep the [MIT license](LICENSE), [third-party notices](THIRD_PARTY_NOTICES.txt) and chart attribution. The signer’s Python dependencies are separate. Review licenses again for other distribution targets.
+
+## Publishing
+
+Every push to the upstream `main` branch, including documentation changes, is a release request. PRs and other branches run checks only. After all checks pass, the workflow verifies the draft downloads before publishing the latest main build. Failed checks leave the previous download in place.
+
+Keep all four Rust and web manifests in sync. To choose a higher version, set it before pushing. Otherwise the workflow adds a patch bump on top of the tested change and tags the verified tree. Fast-forward your local branch before the next push. For custom release notes, start the final commit body with `Release notes` on a line by itself. Never move a published tag.
