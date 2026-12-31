@@ -6,11 +6,55 @@ import json
 import os
 from pathlib import Path
 import shutil
+import struct
 import tempfile
 import unittest
 from unittest.mock import patch
 
+import payload
 import release
+
+
+class RuntimePayload(unittest.TestCase):
+    """Minimal in-memory PE32+ fixture. Only the diagnostic records may vary."""
+    def image(self, *, line=2, stamp=9, code=10, value=17):
+        raw = bytearray(2048)
+        pe, opt, start = 128, 152, 1024
+        struct.pack_into('<I', raw, 60, pe)
+        struct.pack_into('<4sHHI', raw, pe, b'PE\0\0', 0x8664, 1, stamp)
+        struct.pack_into('<H', raw, pe + 20, 240)
+        struct.pack_into('<H', raw, opt, 0x20b)
+        struct.pack_into('<Q', raw, opt + 24, 0x140000000)
+        struct.pack_into('<8sIIII', raw, opt + 240, b'.rdata', 1024, 4096, 1024, start)
+        struct.pack_into('<II', raw, opt + 112 + 48, 4096, 28)
+        struct.pack_into('<I4xIIII', raw, start + 4, stamp, 16, 36, 4160, start + 64)
+        struct.pack_into('<I32s', raw, start + 64, 32, bytes([stamp]) * 32)
+        struct.pack_into('<11s', raw, start + 128, b'src\\main.rs')
+        struct.pack_into('<QQII', raw, start + 160, 0x140001080, 11, line, 4)
+        raw[600], raw[start + 300] = code, value
+        return bytes(raw)
+
+    def test_only_location_and_linker_metadata_are_ignored(self):
+        def digest(**values):
+            return payload.executable_digest(self.image(**values), {b'src/main.rs': [b'let x = 7;'] * 50})
+        self.assertEqual(digest(), digest(line=44, stamp=33))
+        self.assertNotEqual(digest(), digest(code=11))
+        self.assertNotEqual(digest(), digest(value=18))
+        self.assertNotEqual(digest(), digest(line=1000))
+        self.assertNotEqual(payload.executable_digest(self.image(), {}),
+                            payload.executable_digest(self.image(line=44), {}))
+        with self.assertRaisesRegex(RuntimeError, 'PE32'):
+            payload.executable_digest(bytes(2048), {})
+
+    def test_signer_is_analyzed_without_running_it(self):
+        script = b'raise RuntimeError("a # literal")'
+        deps = b'foo==2\n'
+        original = payload.signer_digest(script, deps)
+        self.assertEqual(original, payload.signer_digest(b'# docs\n' + script, deps + b'# comment'))
+        self.assertNotEqual(original, payload.signer_digest(script.replace(b'literal', b'new'), deps))
+        self.assertNotEqual(original, payload.signer_digest(script, b'foo==3\n'))
+        with self.assertRaises(SyntaxError):
+            payload.signer_digest(b'def broken', deps)
 
 
 class Publishing(unittest.TestCase):
@@ -51,6 +95,7 @@ class Publishing(unittest.TestCase):
         self.damaged = False
         self.remote = self.git('rev-parse', 'HEAD')
         self.releases = []
+        self.latest = 'v0.0.1'
         self.original = release.run
         self.enterContext(patch.object(release, 'run', self.simulate))
 
@@ -65,8 +110,9 @@ class Publishing(unittest.TestCase):
             self.events.append('push')
         elif args[:2] == ('gh', 'api'):
             if args[2].endswith('/releases/latest'):
-                self.assertFalse(self.releases[0]['draft'])
-                return self.releases[0]['tag_name']
+                if self.releases and not self.releases[0]['draft']:
+                    return self.releases[0]['tag_name']
+                return self.latest
             if '--slurp' in args:
                 return json.dumps([self.releases])
             return self.remote
@@ -86,42 +132,37 @@ class Publishing(unittest.TestCase):
                 self.releases[0]['draft'] = False
         return ''
 
-    def workflow(self, sha, tree):
+    def workflow(self, sha, tree, changed='true'):
         with patch.dict(os.environ, GITHUB_SHA=sha, LINUX_TREE=tree,
+                        LATEST_TAG='v0.0.1', PAYLOAD_CHANGED=changed,
                         WINDOWS_TREE=tree, MODULES_TREE=tree, PACKAGE_TREE=tree):
             release.publish()
 
-    def test_runtime_changes_only(self):
-        groups = {
-            'docs': ['README.md', 'docs/operations.md', 'docs/screens/demo.png',
-                     'AGENTS.md', '.github/ISSUE_TEMPLATE/bug.yml'],
-            'checks': ['examples/core.rs', 'tests/hosted.rs', 'crates/engine/tests/funds.rs',
-                       'crates/live/src/tests/batch.rs', 'crates/live/src/tests.rs',
-                       'signer/test_bridge.py', 'web/terminal.test.mjs', 'tools/test_release.py'],
-            'pipeline': ['.github/workflows/check.yml', '.github/actions/prepare/action.yml',
-                         'tools/release.py', 'tools/package.py', 'tools/check.py'],
-            'runtime': [*release.MANIFESTS, 'src/main.rs', 'crates/engine/src/carry.rs',
-                        'crates/strategy/Cargo.toml', 'crates/api/build.rs', 'web/src/app.css',
-                        'web/design.ts', 'web/vite.config.ts', 'web/index.html', 'web/src/feed.ts',
-                        'signer/bridge.py', 'signer/requirements.txt', 'THIRD_PARTY_NOTICES.txt'],
-        }
-        for kind, paths in groups.items():
-            for path in paths:
-                with self.subTest(path=path):
-                    self.assertEqual(release.change_kind([path]), kind)
-        self.assertEqual(release.change_kind(['README.md', 'tools/release.py', 'src/main.rs']), 'runtime')
-        self.assertEqual(release.change_kind(['tests/foo.rs', 'docs/api.md']), 'checks')
+    def test_paths_only_control_the_documentation_shortcut(self):
+        self.assertEqual(release.change_kind(['README.md', 'docs/screens/demo.png',
+                                              'AGENTS.md', '.github/ISSUE_TEMPLATE/bug.yml']), 'docs')
+        for path in ('src/main.rs', 'web/design.ts', 'new/input', 'signer/bridge.py',
+                     'crates/engine/tests/funds.rs', '.github/workflows/check.yml'):
+            self.assertEqual(release.change_kind(['README.md', path]), 'build')
 
-    def test_documentation_cannot_publish_or_bump(self):
+    def test_unchanged_program_cannot_publish_or_bump(self):
         os.environ['BASE_SHA'] = self.remote
-        Path('README.md').write_text('docs', encoding='utf-8')
-        self.git('add', 'README.md')
-        self.git('commit', '-qm', 'Edit a guide')
+        Path('src').mkdir()
+        Path('src/main.rs').write_text('// no code', encoding='utf-8')
+        self.git('add', 'src/main.rs')
+        self.git('commit', '-qm', 'Comment only')
         self.remote = self.git('rev-parse', 'HEAD')
-        self.assertEqual(release.scope(), 'docs')
-        with self.assertRaisesRegex(RuntimeError, 'No runtime changes'):
-            self.workflow(self.remote, self.git('write-tree'))
+        self.assertEqual(release.scope(), 'build')
+        for flag in ('false', ''):
+            with self.assertRaisesRegex(RuntimeError, 'No changed runtime payload'):
+                self.workflow(self.remote, self.git('write-tree'), flag)
         self.assertEqual(release.version(), self.first)
+        self.assertFalse(self.events)
+
+    def test_newer_release_during_comparison_blocks_publish(self):
+        self.latest = 'v0.0.2'
+        with self.assertRaisesRegex(RuntimeError, 'baseline'):
+            self.workflow(self.remote, self.git('write-tree'))
         self.assertFalse(self.events)
 
     def test_compare_the_whole_push_including_removals(self):
@@ -129,10 +170,10 @@ class Publishing(unittest.TestCase):
         self.git('mv', 'Cargo.toml', 'README.md')
         self.git('commit', '-qm', 'Move an input out of the build')
         self.git('commit', '--allow-empty', '-qm', 'No changes in final commit')
-        self.assertEqual(release.scope(), 'runtime')
+        self.assertEqual(release.scope(), 'build')
         self.git('mv', 'README.md', 'Cargo.toml')
         self.git('commit', '-qm', 'Undo the move')
-        self.assertNotEqual(release.scope(), 'runtime')
+        self.assertEqual(release.scope(), 'docs')
 
     def test_next_version(self):
         self.assertEqual(release.next_version('0.4.0', ['v0.3.2']), '0.4.0')

@@ -18,6 +18,7 @@ use std::{
 use view::{Frame, SNAPSHOT_WINDOW, frames};
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
+// Simulation pacing is independent of the exchange candle interval.
 const DEFAULT_INTERVAL: Duration = Duration::from_secs(5);
 const MIN_INTERVAL_MS: u64 = 100;
 const MAX_INTERVAL_MS: u64 = 3_600_000;
@@ -291,4 +292,26 @@ async fn run_simulation(opt: Options, paper: bool, start: Instant) -> Result<()>
         return Ok(());
     }
     server::serve(run, opt, start, stream).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn demo_pacing_limits_are_inclusive() {
+        let parse = |ms: &str| {
+            Options::parse(
+                ["demo", "--interval-ms", ms].into_iter().map(str::to_owned),
+                false,
+            )
+        };
+        assert!(parse("99").is_err());
+        assert_eq!(parse("100").unwrap().interval, Duration::from_millis(100));
+        assert_eq!(
+            parse("3600000").unwrap().interval,
+            Duration::from_secs(3600)
+        );
+        assert!(parse("3600001").is_err());
+    }
 }

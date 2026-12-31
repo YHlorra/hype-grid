@@ -19,8 +19,8 @@ jobs:
       MAIN_PUSH: ${{ github.repository == 'YHlorra/hype-grid' && github.event_name == 'push' && github.ref == 'refs/heads/main' && !github.event.deleted }}
     outputs:
       kind: ${{ steps.changes.outputs.kind }}
-      release: ${{ env.MAIN_PUSH == 'true' && steps.changes.outputs.kind == 'runtime' }}
-      package: ${{ env.MAIN_PUSH == 'true' && (steps.changes.outputs.kind == 'runtime' || steps.changes.outputs.kind == 'pipeline') }}
+      compare: ${{ env.MAIN_PUSH == 'true' && steps.changes.outputs.kind == 'build' }}
+      latest: ${{ steps.baseline.outputs.tag }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
         with:
@@ -28,6 +28,15 @@ jobs:
           persist-credentials: false
       - id: changes
         run: python3 -B tools/release.py scope
+      - id: baseline
+        name: Identify the published baseline
+        if: env.MAIN_PUSH == 'true' && steps.changes.outputs.kind == 'build'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)
+          [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
       - name: Check documentation, public files and examples
         if: steps.changes.outputs.kind == 'docs'
         run: python3 -B tools/check.py --docs
@@ -51,7 +60,7 @@ jobs:
         with:
           python-version: '3.12'
       - id: version
-        if: needs.scope.outputs.release == 'true'
+        if: needs.scope.outputs.compare == 'true'
         run: python -B tools/release.py prepare
       - name: Compile bridge in isolation (both offline jobs run its tests)
         run: python -B tools/check.py --module bridge --action test-build
@@ -82,21 +91,24 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/prepare
       - id: version
-        if: needs.scope.outputs.release == 'true'
+        if: needs.scope.outputs.compare == 'true'
         run: python -B tools/release.py prepare
       - name: Check public sources and run isolated simulations
         run: python -B tools/check.py --browser
       - name: Build Linux release with embedded UI
-        if: needs.scope.outputs.package == 'true' && runner.os == 'Linux'
+        if: needs.scope.outputs.compare == 'true' && runner.os == 'Linux'
         run: cargo build --locked --offline --release --features ui
 
   windows-package:
     needs: scope
-    if: needs.scope.outputs.package == 'true'
+    if: needs.scope.outputs.compare == 'true'
     runs-on: windows-latest
     timeout-minutes: 45
+    env:
+      RUSTFLAGS: '-C link-arg=/Brepro -C link-arg=/DEBUG:NONE'
     outputs:
       tree: ${{ steps.version.outputs.tree_Windows }}
+      changed: ${{ steps.payload.outputs.changed }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
         with:
@@ -106,13 +118,15 @@ jobs:
         with:
           lane: package
       - id: version
-        if: needs.scope.outputs.release == 'true'
+        if: needs.scope.outputs.compare == 'true'
         run: python -B tools/release.py prepare
-      - name: Build Windows release with embedded UI
-        shell: bash
-        run: |
-          npm --prefix web --offline run build
-          cargo build --locked --offline --release --features ui
+      - name: Build the candidate dashboard
+        run: npm --prefix web --offline run build
+      - id: payload
+        name: Build and compare the shipped program against Latest
+        env:
+          LATEST_TAG: ${{ needs.scope.outputs.latest }}
+        run: python -B tools/payload.py
       - name: Check release UI and extracted demo
         shell: bash
         run: |
@@ -120,7 +134,7 @@ jobs:
           python -B tools/package.py
           cp THIRD_PARTY_NOTICES.txt dist/
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4
-        if: needs.scope.outputs.release == 'true'
+        if: steps.payload.outputs.changed == 'true'
         with:
           name: release-assets
           if-no-files-found: error
@@ -132,7 +146,7 @@ jobs:
 
   publish:
     needs: [scope, modules, offline, windows-package]
-    if: needs.scope.outputs.release == 'true' && github.repository == 'YHlorra/hype-grid' && github.event_name == 'push' && github.ref == 'refs/heads/main' && !github.event.deleted
+    if: needs.windows-package.outputs.changed == 'true' && github.repository == 'YHlorra/hype-grid' && github.event_name == 'push' && github.ref == 'refs/heads/main' && !github.event.deleted
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -153,4 +167,6 @@ jobs:
           LINUX_TREE: ${{ needs.offline.outputs.linux }}
           MODULES_TREE: ${{ needs.modules.outputs.tree }}
           PACKAGE_TREE: ${{ needs.windows-package.outputs.tree }}
+          PAYLOAD_CHANGED: ${{ needs.windows-package.outputs.changed }}
+          LATEST_TAG: ${{ needs.scope.outputs.latest }}
         run: python3 -I -B tools/release.py publish

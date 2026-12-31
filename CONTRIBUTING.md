@@ -32,15 +32,10 @@ To test packaging locally on Windows x64, build the web assets first, run `cargo
 
 ## Publishing
 
-The [change classifier](tools/release.py) compares the entire push, including deletions and both sides of renames. PRs and branches other than upstream `main` cannot publish.
+Only upstream `main` can publish. A docs-only push runs `python -B tools/check.py --docs`. For other pushes, the [packaging job](tools/payload.py) builds the latest release tag and the candidate in one Windows checkout with the same toolchain and proposed version.
 
-| Changes on `main` | Checks | Release |
-|---|---|---|
-| Only guides, screenshots or community templates | `python -B tools/check.py --docs` checks public files, links and matching README commands | No |
-| Standalone tests, examples or development utilities | Module and cross-platform checks | No |
-| CI, packaging or release scripts | Full checks plus release builds and Windows package tests | No |
-| Engine, UI, signing bridge, build inputs, dependencies or embedded notices | Full checks and verified packages | Yes |
+- Compare the Windows executable, including its embedded dashboard and notices. Ignore linker build IDs and recognized Rust diagnostic positions in memory. The download keeps the original bytes.
+- Compare the Python signer's syntax tree and dependency pins without running it. ZIP timestamps, source listings and standalone tests do not enter the comparison.
+- Only a changed program that passes all checks can advance Latest. Identical output skips the version commit, tag, upload and publication. An invalid baseline or unsupported binary layout fails the job.
 
-For mixed pushes the last matching row applies. Classification uses file paths. A comment or an inline test in a production file still counts as a runtime change. When adding a runtime input outside the existing paths, extend the classifier and its tests.
-
-Keep Rust and web versions in sync. A runtime push can set a higher version or let CI advance the patch number. Put `Release notes` on the first line of the final commit body for custom notes. After CI, verify the tag, Latest and the published downloads. Fast-forward after an automatic version commit and never move a published tag.
+Keep Rust and web versions in sync. Set a higher version before pushing or let CI propose the next patch. For custom notes, start the final commit body with `Release notes` on a line by itself. Verify the tag and downloads after publishing, then fast-forward after any automatic version commit. Never move a published tag.

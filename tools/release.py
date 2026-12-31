@@ -26,36 +26,20 @@ def run(*args):
 
 
 def change_kind(paths):
-    """Classify the net push. Standalone tests and examples don't ship in the executable."""
-    kind = 'docs'
+    """Documentation can skip compiling. Paths never authorize publication."""
     for path in paths:
         if (path.startswith(('docs/', '.github/ISSUE_TEMPLATE/'))
                 or path == '.github/PULL_REQUEST_TEMPLATE.md'
                 or ('/' not in path and path.endswith('.md'))):
             continue
-        if path.startswith(('.github/workflows/', '.github/actions/')) or path in (
-                'tools/package.py', 'tools/release.py', 'tools/check.py'):
-            kind = 'pipeline'
-            continue
-        if kind != 'pipeline':
-            kind = 'checks'
-        if (re.match(r'^crates/[^/]+/(tests|examples|benches)/', path)
-                or '/tests/' in path or path.endswith('/tests.rs')
-                or path.startswith(('web/tests/', 'web/__tests__/', 'signer/test_'))
-                or re.search(r'^web/.*\.(test|spec)\.[cm]?[jt]sx?$', path)
-                or path.endswith('/.gitignore')):
-            continue
-        if (path in MANIFESTS or path in ('build.rs', 'rust-toolchain', 'rust-toolchain.toml',
-                                         'THIRD_PARTY_NOTICES.txt')
-                or path.startswith(('src/', 'crates/', 'web/', 'signer/', '.cargo/'))):
-            return 'runtime'
-    return kind
+        return 'build'
+    return 'docs'
 
 
 def scope():
     base = os.environ.get('BASE_SHA', '')
     if not base or base == '0' * 40:
-        return 'checks'  # New branch, no comparable base.
+        return 'build'  # No comparable base, do not skip checks.
     require(re.fullmatch('[a-f0-9]{40}', base), 'Invalid change base')
     # A rename out of the runtime tree must count as a deletion, too.
     paths = subprocess.check_output(['git', 'diff', '--name-only', '--no-renames', '-z',
@@ -140,7 +124,9 @@ def publish():
             'Only a push to the public main branch can publish')
     sha = os.environ['GITHUB_SHA']
     require(run('git', 'rev-parse', 'HEAD') == sha, 'Wrong checkout')
-    require(scope() == 'runtime', 'No runtime changes to publish')
+    require(os.environ.get('PAYLOAD_CHANGED') == 'true', 'No changed runtime payload')
+    latest = os.environ['LATEST_TAG']
+    require(latest.startswith('v') and VERSION.fullmatch(latest[1:]), 'Invalid baseline tag')
     tag, tree = prepare()
     require(all(os.environ[name] == tree for name in ('WINDOWS_TREE', 'LINUX_TREE', 'MODULES_TREE', 'PACKAGE_TREE')),
             'Builds verified different source trees')
@@ -161,6 +147,8 @@ def publish():
         head = run('git', 'rev-parse', 'HEAD')
     require(run('git', 'rev-parse', head + '^{tree}') == tree, 'Unexpected release tree')
 
+    published = run('gh', 'api', f'repos/{REPO}/releases/latest', '--jq', '.tag_name')
+    require(published in (latest, tag), 'The comparison baseline is no longer Latest')
     releases = json.loads(run('gh', 'api', '--paginate', '--slurp',
                               f'repos/{REPO}/releases?per_page=100'))
     matches = [r for page in releases for r in page if r['tag_name'] == tag]
