@@ -100,7 +100,10 @@ def compare(tag):
     root = Path.cwd()
     target = root / 'target'
     npm = shutil.which('npm') or 'npm'
-    with tempfile.TemporaryDirectory() as work:
+    # Vite and Rollup must see the same long path on Windows (8.3 TEMP aliases
+    # can otherwise turn index.html into an out-of-tree relative asset).
+    scratch = Path(os.environ.get('RUNNER_TEMP') or tempfile.gettempdir()).resolve(strict=True)
+    with tempfile.TemporaryDirectory(dir=scratch) as work:
         # A local clone shares Git objects (including the staged version tree).
         # All file replacement stays in this disposable checkout.
         run('git', 'clone', '--no-checkout', '--shared', '--quiet', str(root), work)
