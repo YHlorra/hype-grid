@@ -32,6 +32,15 @@ To test packaging locally on Windows x64, build the web assets first, run `cargo
 
 ## Publishing
 
-Every push to the upstream `main` branch, including documentation changes, is a release request. PRs and other branches run checks only. After all checks pass, the workflow verifies the draft downloads before publishing the latest main build. Failed checks leave the previous download in place.
+The [change classifier](tools/release.py) compares the entire push, including deletions and both sides of renames. PRs and branches other than upstream `main` cannot publish.
 
-Keep all four Rust and web manifests in sync. To choose a higher version, set it before pushing. Otherwise the workflow adds a patch bump on top of the tested change and tags the verified tree. Fast-forward your local branch before the next push. For custom release notes, start the final commit body with `Release notes` on a line by itself. Never move a published tag.
+| Changes on `main` | Checks | Release |
+|---|---|---|
+| Only guides, screenshots or community templates | `python -B tools/check.py --docs` checks public files, links and matching README commands | No |
+| Standalone tests, examples or development utilities | Module and cross-platform checks | No |
+| CI, packaging or release scripts | Full checks plus release builds and Windows package tests | No |
+| Engine, UI, signing bridge, build inputs, dependencies or embedded notices | Full checks and verified packages | Yes |
+
+For mixed pushes the last matching row applies. Classification uses file paths. A comment or an inline test in a production file still counts as a runtime change. When adding a runtime input outside the existing paths, extend the classifier and its tests.
+
+Keep Rust and web versions in sync. A runtime push can set a higher version or let CI advance the patch number. Put `Release notes` on the first line of the final commit body for custom notes. After CI, verify the tag, Latest and the published downloads. Fast-forward after an automatic version commit and never move a published tag.
