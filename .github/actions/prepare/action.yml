@@ -1,5 +1,9 @@
 name: Prepare offline checks
 description: Prepare locked Rust, web and browser dependencies for checks and releases
+inputs:
+  lane:
+    description: Separate test and packaging build caches
+    default: checks
 runs:
   using: composite
   steps:
@@ -21,9 +25,10 @@ runs:
           ~/.cargo/registry/cache
           ~/.cargo/git/db
           target
-        key: cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+        key: cargo-${{ runner.os }}-${{ inputs.lane }}-${{ hashFiles('Cargo.lock') }}
         restore-keys: |
-          cargo-${{ runner.os }}-
+          cargo-${{ runner.os }}-${{ inputs.lane }}-
+          cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
     - name: Cache Playwright Chromium
       id: playwright-cache
       uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830  # v4
@@ -33,14 +38,26 @@ runs:
     - name: Prepare build and browser dependencies
       shell: bash
       run: |
-        if ! rustfmt --version >/dev/null 2>&1 || ! cargo clippy --version >/dev/null 2>&1; then
-          rustup component add rustfmt clippy
-        fi
-        cargo fetch --locked
-        npm --prefix web ci
-        python -m pip install playwright==1.62.0
-        if [ "${{ steps.playwright-cache.outputs.cache-hit }}" != "true" ]; then
-          python -m playwright install --with-deps chromium
-        elif [ "${{ runner.os }}" = "Linux" ]; then
-          python -m playwright install-deps chromium
-        fi
+        (
+          if [[ "${{ inputs.lane }}" == checks ]] && ! (rustfmt --version && cargo clippy --version); then
+            rustup component add rustfmt clippy
+          fi
+          cargo fetch --locked
+        ) &
+        rust=$!
+        npm --prefix web ci &
+        node=$!
+        (
+          python -m pip install playwright==1.62.0
+          if [[ "${{ steps.playwright-cache.outputs.cache-hit }}" != true ]]; then
+            python -m playwright install --with-deps --only-shell chromium
+          elif [[ "$RUNNER_OS" == Linux ]]; then
+            python -m playwright install-deps chromium
+          fi
+        ) &
+        browser=$!
+        status=0
+        for pid in "$rust" "$node" "$browser"; do
+          wait "$pid" || status=1
+        done
+        exit "$status"

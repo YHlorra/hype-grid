@@ -69,7 +69,7 @@ def timed(label, fn, *args, **kwargs):
         record(label, started)
 
 
-def static_checks():
+def static_checks(docs_only=False):
     from package import inspect_file, sources
     from release import version
     version()
@@ -87,6 +87,9 @@ def static_checks():
     for row in refs:
         assert datetime.fromtimestamp(row['start'] / 1000, UTC).isoformat() == row['day'] + 'T00:00:00+00:00'
         assert all(re.fullmatch('[a-f0-9]{64}', row[key]) for key in ('bars', 'oracle'))
+    if docs_only:
+        print(f'{len(files)} public files checked, README commands and package links verified', flush=True)
+        return
     modules.check_workspace()
     print(f'{len(files)} public files checked, module boundaries verified', flush=True)
     client_smoke()
@@ -257,6 +260,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--module', choices=modules.MODULES, help='only run one component, without the full gate')
     parser.add_argument('--action', choices=modules.ACTIONS, help='module action (default: check). For JS/Python test-build checks syntax')
+    parser.add_argument('--docs', action='store_true', help='check public files and documentation without building')
     parser.add_argument('--browser', action='store_true', help='run isolated Playwright tests')
     parser.add_argument('--reference', action='store_true', help='require local reference inputs')
     parser.add_argument('--lint', action='store_true', help='check source scope, core dependencies, frontend tests, build, fmt and Clippy only')
@@ -265,6 +269,11 @@ def main():
     args = parser.parse_args()
     if not __debug__:
         parser.error('Python assertions must be enabled')
+    if args.docs:
+        if args.module or args.action or args.browser or args.lint or args.reference:
+            parser.error('--docs is a standalone check')
+        static_checks(docs_only=True)
+        return
     if args.lint and (args.reference or args.browser):
         parser.error('--lint cannot skip requested browser or reference tests')
     if args.jobs is not None and args.jobs < 1:

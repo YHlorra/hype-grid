@@ -34,6 +34,8 @@ class Publishing(unittest.TestCase):
         for file in release.MANIFESTS:
             Path(file).parent.mkdir(exist_ok=True)
             shutil.copyfile(root / file, file)
+        self.git('commit', '--allow-empty', '-qm', 'Initial tree')
+        os.environ['BASE_SHA'] = self.git('rev-parse', 'HEAD')
         self.git('add', '--', *release.MANIFESTS)
         self.git('commit', '-qm', 'First release')
         self.first = release.version()
@@ -86,8 +88,51 @@ class Publishing(unittest.TestCase):
 
     def workflow(self, sha, tree):
         with patch.dict(os.environ, GITHUB_SHA=sha, LINUX_TREE=tree,
-                        WINDOWS_TREE=tree, MODULES_TREE=tree):
+                        WINDOWS_TREE=tree, MODULES_TREE=tree, PACKAGE_TREE=tree):
             release.publish()
+
+    def test_runtime_changes_only(self):
+        groups = {
+            'docs': ['README.md', 'docs/operations.md', 'docs/screens/demo.png',
+                     'AGENTS.md', '.github/ISSUE_TEMPLATE/bug.yml'],
+            'checks': ['examples/core.rs', 'tests/hosted.rs', 'crates/engine/tests/funds.rs',
+                       'crates/live/src/tests/batch.rs', 'crates/live/src/tests.rs',
+                       'signer/test_bridge.py', 'web/terminal.test.mjs', 'tools/test_release.py'],
+            'pipeline': ['.github/workflows/check.yml', '.github/actions/prepare/action.yml',
+                         'tools/release.py', 'tools/package.py', 'tools/check.py'],
+            'runtime': [*release.MANIFESTS, 'src/main.rs', 'crates/engine/src/carry.rs',
+                        'crates/strategy/Cargo.toml', 'crates/api/build.rs', 'web/src/app.css',
+                        'web/design.ts', 'web/vite.config.ts', 'web/index.html', 'web/src/feed.ts',
+                        'signer/bridge.py', 'signer/requirements.txt', 'THIRD_PARTY_NOTICES.txt'],
+        }
+        for kind, paths in groups.items():
+            for path in paths:
+                with self.subTest(path=path):
+                    self.assertEqual(release.change_kind([path]), kind)
+        self.assertEqual(release.change_kind(['README.md', 'tools/release.py', 'src/main.rs']), 'runtime')
+        self.assertEqual(release.change_kind(['tests/foo.rs', 'docs/api.md']), 'checks')
+
+    def test_documentation_cannot_publish_or_bump(self):
+        os.environ['BASE_SHA'] = self.remote
+        Path('README.md').write_text('docs', encoding='utf-8')
+        self.git('add', 'README.md')
+        self.git('commit', '-qm', 'Edit a guide')
+        self.remote = self.git('rev-parse', 'HEAD')
+        self.assertEqual(release.scope(), 'docs')
+        with self.assertRaisesRegex(RuntimeError, 'No runtime changes'):
+            self.workflow(self.remote, self.git('write-tree'))
+        self.assertEqual(release.version(), self.first)
+        self.assertFalse(self.events)
+
+    def test_compare_the_whole_push_including_removals(self):
+        os.environ['BASE_SHA'] = self.remote
+        self.git('mv', 'Cargo.toml', 'README.md')
+        self.git('commit', '-qm', 'Move an input out of the build')
+        self.git('commit', '--allow-empty', '-qm', 'No changes in final commit')
+        self.assertEqual(release.scope(), 'runtime')
+        self.git('mv', 'README.md', 'Cargo.toml')
+        self.git('commit', '-qm', 'Undo the move')
+        self.assertNotEqual(release.scope(), 'runtime')
 
     def test_next_version(self):
         self.assertEqual(release.next_version('0.4.0', ['v0.3.2']), '0.4.0')
@@ -97,7 +142,11 @@ class Publishing(unittest.TestCase):
 
     def test_push_and_retry(self):
         self.assertEqual(release.prepare()[0], self.tag)
-        self.git('commit', '--allow-empty', '-qm', 'New main tip')
+        os.environ['BASE_SHA'] = self.remote
+        Path('src').mkdir()
+        Path('src/main.rs').write_text('fn main() {}', encoding='utf-8')
+        self.git('add', 'src/main.rs')
+        self.git('commit', '-qm', 'New main tip')
         self.remote = self.git('rev-parse', 'HEAD')
         tag, tree = release.prepare()
         self.assertNotEqual(tag, self.tag)

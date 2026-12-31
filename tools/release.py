@@ -25,6 +25,44 @@ def run(*args):
     return subprocess.check_output(args, text=True, encoding='utf-8').strip()
 
 
+def change_kind(paths):
+    """Classify the net push. Standalone tests and examples don't ship in the executable."""
+    kind = 'docs'
+    for path in paths:
+        if (path.startswith(('docs/', '.github/ISSUE_TEMPLATE/'))
+                or path == '.github/PULL_REQUEST_TEMPLATE.md'
+                or ('/' not in path and path.endswith('.md'))):
+            continue
+        if path.startswith(('.github/workflows/', '.github/actions/')) or path in (
+                'tools/package.py', 'tools/release.py', 'tools/check.py'):
+            kind = 'pipeline'
+            continue
+        if kind != 'pipeline':
+            kind = 'checks'
+        if (re.match(r'^crates/[^/]+/(tests|examples|benches)/', path)
+                or '/tests/' in path or path.endswith('/tests.rs')
+                or path.startswith(('web/tests/', 'web/__tests__/', 'signer/test_'))
+                or re.search(r'^web/.*\.(test|spec)\.[cm]?[jt]sx?$', path)
+                or path.endswith('/.gitignore')):
+            continue
+        if (path in MANIFESTS or path in ('build.rs', 'rust-toolchain', 'rust-toolchain.toml',
+                                         'THIRD_PARTY_NOTICES.txt')
+                or path.startswith(('src/', 'crates/', 'web/', 'signer/', '.cargo/'))):
+            return 'runtime'
+    return kind
+
+
+def scope():
+    base = os.environ.get('BASE_SHA', '')
+    if not base or base == '0' * 40:
+        return 'checks'  # New branch, no comparable base.
+    require(re.fullmatch('[a-f0-9]{40}', base), 'Invalid change base')
+    # A rename out of the runtime tree must count as a deletion, too.
+    paths = subprocess.check_output(['git', 'diff', '--name-only', '--no-renames', '-z',
+                                     base, 'HEAD', '--']).decode().split('\0')
+    return change_kind(p for p in paths if p)
+
+
 def version():
     cargo, lock, web, npm = (Path(p).read_text(encoding='utf-8') for p in MANIFESTS)
     v = tomllib.loads(cargo)['workspace']['package']['version']
@@ -102,8 +140,9 @@ def publish():
             'Only a push to the public main branch can publish')
     sha = os.environ['GITHUB_SHA']
     require(run('git', 'rev-parse', 'HEAD') == sha, 'Wrong checkout')
+    require(scope() == 'runtime', 'No runtime changes to publish')
     tag, tree = prepare()
-    require(all(os.environ[name] == tree for name in ('WINDOWS_TREE', 'LINUX_TREE', 'MODULES_TREE')),
+    require(all(os.environ[name] == tree for name in ('WINDOWS_TREE', 'LINUX_TREE', 'MODULES_TREE', 'PACKAGE_TREE')),
             'Builds verified different source trees')
     dist = Path('release-assets')
     verify_files(dist)
@@ -157,7 +196,13 @@ def publish():
 
 
 if __name__ == '__main__':
-    if sys.argv[1:] == ['prepare']:
+    if sys.argv[1:] == ['scope']:
+        kind = scope()
+        print(f'Change scope: {kind}')
+        if 'GITHUB_OUTPUT' in os.environ:
+            with open(os.environ['GITHUB_OUTPUT'], 'a', encoding='utf-8') as outputs:
+                print(f'kind={kind}', file=outputs)
+    elif sys.argv[1:] == ['prepare']:
         release, source = prepare()
         print(release, source)
         if 'GITHUB_OUTPUT' in os.environ:
@@ -166,4 +211,4 @@ if __name__ == '__main__':
     elif sys.argv[1:] == ['publish']:
         publish()
     else:
-        sys.exit('Usage: release.py prepare | publish')
+        sys.exit('Usage: release.py scope | prepare | publish')
