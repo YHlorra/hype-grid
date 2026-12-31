@@ -1,4 +1,5 @@
 # HYPE Grid
 
-- 从 `python -B tools/check.py --help` 选择检查。原模型与外部协议的取舍见[复核记录](docs/run-log.md)。
-- 研究和模拟不授予签名、资金操作、实盘或对外发布权限。按账户和用途分别取得明确授权，操作前读[运行指南](docs/operations.md)。
+- Start with the [module map](docs/architecture.md) and [verification commands](CONTRIBUTING.md). Run the affected module in isolation, then the shared check for cross-module changes.
+- Preserve published Rust imports, snapshot fields, CLI options and restart behavior. Keep new policy IDs readable by old clients. Test both the changed behavior and unchanged compatibility cases.
+- Keep the engine as the only writer. Use temporary simulation data and offline fixtures. Do not access accounts, sign, start or change live trading, or publish without explicit authorization for that task. Read [operations](docs/operations.md) before any authorized deployment.

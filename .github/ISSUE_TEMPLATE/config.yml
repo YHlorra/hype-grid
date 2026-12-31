@@ -1,0 +1,5 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Security and private reports
+    url: https://github.com/YHlorra/hype-grid/security/policy
+    about: Request a private channel before sharing sensitive details.

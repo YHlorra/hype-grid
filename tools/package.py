@@ -13,7 +13,8 @@ ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / 'dist'
 BIN = ROOT / 'target/release/hype-grid.exe'
 FILES = ['.gitignore', '.github/workflows/check.yml', '.github/workflows/release.yml', '.github/actions/prepare/action.yml',
-         'AGENTS.md', 'Cargo.toml', 'Cargo.lock',
+         '.github/ISSUE_TEMPLATE/bug.yml', '.github/ISSUE_TEMPLATE/config.yml', '.github/PULL_REQUEST_TEMPLATE.md',
+         'AGENTS.md', 'CONTRIBUTING.md', 'SECURITY.md', 'docs/architecture.md', 'Cargo.toml', 'Cargo.lock',
          'LICENSE', 'THIRD_PARTY_NOTICES.txt', 'README.md', 'README.zh-CN.md', 'docs/api.md',
          'docs/operations.md', 'docs/run-log.md', 'docs/build-in-public.md', 'docs/screens/walkthrough.mp4',
          'web/index.html', 'web/package.json', 'web/package-lock.json', 'web/vite.config.ts',
